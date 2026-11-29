@@ -43,15 +43,23 @@ def main():
         from .incremental import benchmark as run_benchmark
         run_benchmark(args.snapshot, args.workspace)
         return
-    pipeline = Pipeline(args.workspace)
     if args.command == "demo":
         config_path = args.workspace / "demo-config.json"
         config = dict(matches=args.matches, seed=args.seed)
         if args.showcase:
             config["showcase"] = True
-        if config_path.exists() and json.loads(config_path.read_text(encoding="utf-8")) != config:
-            parser.error("This demo workspace has another seed/match configuration; use a fresh --workspace")
-        if not config_path.exists() and pipeline.events():
+        try:
+            saved_config = json.loads(config_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            config_exists = False
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            parser.error("Cannot read demo-config.json as UTF-8 JSON; use a fresh --workspace")
+        else:
+            config_exists = True
+            if saved_config != config:
+                parser.error("This demo workspace has another seed/match configuration; use a fresh --workspace")
+        pipeline = Pipeline(args.workspace)
+        if not config_exists and pipeline.events():
             candidate = generate(args.matches, args.seed, showcase=args.showcase)
             from .operations import validated_new_events
             try:
@@ -62,7 +70,9 @@ def main():
         config_path.write_text(json.dumps(config), encoding="utf-8")
         snapshot = export_snapshot(pipeline, args.workspace / "snapshots")
         print(json.dumps(dict(**result, snapshot_dir=str(snapshot.resolve())), indent=2))
-    elif args.command in ("replay", "backfill"):
+        return
+    pipeline = Pipeline(args.workspace)
+    if args.command in ("replay", "backfill"):
         records = [json.loads(line) for line in args.file.read_text(encoding="utf-8").splitlines() if line.strip()]
         if args.command == "backfill":
             from .operations import bounded_window

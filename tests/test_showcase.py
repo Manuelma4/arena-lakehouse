@@ -1,5 +1,6 @@
 import json
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -44,3 +45,42 @@ def test_demo_refuses_to_mix_showcase_and_legacy_workspaces(tmp_path, monkeypatc
     with pytest.raises(SystemExit) as error:
         cli.main()
     assert error.value.code == 2 and pipeline.events() == before
+
+
+@pytest.mark.parametrize(
+    ("saved", "diagnostic"),
+    [('{"matches":', "Cannot read demo-config.json"),
+     (json.dumps({"matches": 20, "seed": 7}), "another seed/match configuration")],
+)
+def test_demo_checks_saved_configuration_before_opening_workspace(tmp_path, monkeypatch, capsys, saved, diagnostic):
+    workspace = tmp_path / "demo"
+    workspace.mkdir()
+    config = workspace / "demo-config.json"
+    config.write_text(saved, encoding="utf-8")
+
+    def unexpected_pipeline(*args):
+        pytest.fail("Invalid demo configuration opened the workspace")
+
+    monkeypatch.setattr(cli, "Pipeline", unexpected_pipeline)
+    monkeypatch.setattr("sys.argv", ["arena-lakehouse", "--workspace", str(workspace), "demo", "--matches", "20"])
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 2
+    assert diagnostic in capsys.readouterr().err
+    assert list(workspace.iterdir()) == [config]
+    assert config.read_text(encoding="utf-8") == saved
+
+
+def test_demo_reuses_matching_configuration(tmp_path, monkeypatch, capsys):
+    workspace = tmp_path / "demo"
+    args = ["arena-lakehouse", "--workspace", str(workspace), "demo", "--matches", "20"]
+    monkeypatch.setattr("sys.argv", args)
+    cli.main()
+    first = json.loads(capsys.readouterr().out)
+    assert first["accepted"] > 0
+    assert (workspace / "demo-config.json").read_text(encoding="utf-8") == json.dumps(dict(matches=20, seed=42))
+    cli.main()
+    second = json.loads(capsys.readouterr().out)
+    assert second["accepted"] == 0
+    assert Path(second["snapshot_dir"]).is_dir()

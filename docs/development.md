@@ -23,7 +23,10 @@ On Linux, use `python3.11`, `.venv/bin/python` and
 per sport. It changes competition metadata only. Without that flag, the original
 single-competition fixtures are preserved. Use a fresh workspace when changing
 the seed, size or showcase option; observations with the same identity must not
-silently acquire different payloads.
+silently acquire different payloads. If the saved `demo-config.json` is
+unreadable or invalid JSON, use a fresh workspace and keep the original for
+inspection. An invalid saved configuration is rejected before the SQLite
+workspace is opened.
 
 ## Replay and export
 
