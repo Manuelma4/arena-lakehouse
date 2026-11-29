@@ -66,6 +66,10 @@ arena-lakehouse --workspace data/real collect --provider pandascore --pages 1
 arena-lakehouse --workspace data/real poll --provider football-data --cycles 3 --interval 300
 ```
 
+The reference CLI accepts 1–10 pages. Polling also requires 1–100 cycles and
+an interval of at least 30 seconds. Invalid budgets are rejected before opening
+the workspace.
+
 The collector preserves raw bodies privately, validates normalized observations
 and advances its cursor after a successful canonical transaction. Historical
 downloads become available at collection time. [Provider notes](providers.md)

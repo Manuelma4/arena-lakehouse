@@ -39,6 +39,10 @@ def main():
             api.add_argument("--cycles", type=int, default=3)
             api.add_argument("--interval", type=int, default=300)
     args = parser.parse_args()
+    if args.command in ("collect", "poll") and not 1 <= args.pages <= 10:
+        parser.error("Use 1..10 pages")
+    if args.command == "poll" and (not 1 <= args.cycles <= 100 or args.interval < 30):
+        parser.error("Use 1..100 cycles and an interval of at least 30 seconds")
     if args.command == "benchmark":
         from .incremental import benchmark as run_benchmark
         run_benchmark(args.snapshot, args.workspace)
@@ -72,8 +76,6 @@ def main():
         print(export_snapshot(pipeline, args.workspace / "snapshots").resolve())
     else:
         cycles = args.cycles if args.command == "poll" else 1
-        if not 1 <= cycles <= 100 or getattr(args, "interval", 300) < 30:
-            parser.error("Use 1..100 cycles and an interval of at least 30 seconds")
         for cycle in range(cycles):
             state_path = args.workspace / f"{args.provider}-cursor.json"
             events, meta = collect(args.provider, state_path, args.competition, args.pages)

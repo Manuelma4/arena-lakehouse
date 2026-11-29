@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
+import json
 
 import httpx
 import pytest
 
+from arena_lakehouse import cli
 from arena_lakehouse.connectors import ProviderError, collect, normalize_football, normalize_valorant, request_json
 from arena_lakehouse.schema import MatchEvent
 
@@ -138,3 +140,59 @@ def test_result_finishing_during_request_is_observed_after_response(tmp_path, mo
     archive = json.loads(open(meta["raw_archives"][0], encoding="utf-8").read())
     assert datetime.fromisoformat(archive["requested_at"]) == NOW
     assert datetime.fromisoformat(archive["observed_at"]) == NOW + timedelta(seconds=2)
+
+
+@pytest.mark.parametrize(
+    ("command", "options", "diagnostic"),
+    [
+        ("collect", ["--pages", "0"], "pages"),
+        ("poll", ["--pages", "11"], "pages"),
+        ("poll", ["--cycles", "0"], "cycles"),
+        ("poll", ["--cycles", "101"], "cycles"),
+        ("poll", ["--interval", "29"], "interval"),
+    ],
+)
+def test_invalid_provider_budgets_are_rejected_before_opening_workspace(
+    tmp_path, monkeypatch, capsys, command, options, diagnostic
+):
+    workspace = tmp_path / "provider"
+    monkeypatch.setattr("sys.argv", [
+        "arena-lakehouse", "--workspace", str(workspace), command, "--provider", "pandascore", *options,
+    ])
+
+    def unexpected_pipeline(*args):
+        pytest.fail("Invalid provider budget opened the workspace")
+
+    monkeypatch.setattr(cli, "Pipeline", unexpected_pipeline)
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 2
+    assert diagnostic in capsys.readouterr().err
+    assert not workspace.exists()
+
+
+def test_reference_cli_polls_with_valid_budgets_without_network(tmp_path, monkeypatch, capsys):
+    workspace = tmp_path / "provider"
+    cursor = workspace / "pandascore-cursor.json"
+    collection_calls = []
+    sleeps = []
+
+    def collect_empty(provider, state_path, competition, pages):
+        assert (provider, state_path, competition, pages) == ("pandascore", cursor, "PL", 10)
+        collection_calls.append(state_path.exists())
+        return [], {"state": {"polls": len(collection_calls)}, "returned": 0, "unsupported": 0}
+
+    monkeypatch.setattr(cli, "collect", collect_empty)
+    monkeypatch.setattr(cli.time, "sleep", sleeps.append)
+    monkeypatch.setattr("sys.argv", [
+        "arena-lakehouse", "--workspace", str(workspace), "poll", "--provider", "pandascore",
+        "--pages", "10", "--cycles", "2", "--interval", "30",
+    ])
+
+    cli.main()
+
+    assert collection_calls == [False, True]
+    assert sleeps == [30]
+    assert json.loads(cursor.read_text(encoding="utf-8")) == {"polls": 2}
+    assert [json.loads(line)["source_records"] for line in capsys.readouterr().out.splitlines()] == [0, 0]
