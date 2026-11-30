@@ -84,3 +84,6 @@ Reproduce this weaker shape check separately from authenticated validation:
 databricks bundle schema > data/bundle-schema.json
 python scripts/validate_bundle.py --schema data/bundle-schema.json --cli-version 1.19.0
 ```
+
+Use a separate path for the optional `--report` output so the schema capture
+remains available for another run.

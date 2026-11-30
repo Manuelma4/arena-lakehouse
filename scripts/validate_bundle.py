@@ -20,6 +20,11 @@ def main():
     parser.add_argument("--cli-version", default="unrecorded")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+    if args.report is not None and (
+        args.report.resolve() == args.schema.resolve()
+        or (args.report.exists() and args.schema.exists() and args.report.samefile(args.schema))
+    ):
+        parser.error("--report must not overwrite --schema")
     root = Path(__file__).resolve().parents[1]
     bundle = yaml.safe_load((root / "databricks.yml").read_text(encoding="utf-8"))
     for pattern in bundle.get("include", []):
