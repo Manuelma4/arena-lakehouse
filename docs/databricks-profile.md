@@ -84,3 +84,6 @@ Reproduce this weaker shape check separately from authenticated validation:
 databricks bundle schema > data/bundle-schema.json
 python scripts/validate_bundle.py --schema data/bundle-schema.json --cli-version 1.19.0
 ```
+
+The receipt lists the YAML files read during the merge and hashes the exact
+schema bytes used for validation, including a UTF-8 BOM if present.
