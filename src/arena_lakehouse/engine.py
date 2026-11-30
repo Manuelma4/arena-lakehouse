@@ -72,6 +72,8 @@ def history(events: list[dict]) -> list[dict]:
 
 
 class Pipeline:
+    DB_FILENAME = "control.db"
+
     def __init__(self, root: Path):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -89,7 +91,7 @@ class Pipeline:
             """)
 
     def connect(self):
-        return sqlite3.connect(self.root / "control.db", timeout=30)
+        return sqlite3.connect(self.root / self.DB_FILENAME, timeout=30)
 
     def ingest(self, records: list[dict], fail_after: int | None = None) -> dict:
         run_id, start = uuid.uuid4().hex, time.perf_counter()

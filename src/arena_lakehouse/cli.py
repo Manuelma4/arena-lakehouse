@@ -43,6 +43,8 @@ def main():
         from .incremental import benchmark as run_benchmark
         run_benchmark(args.snapshot, args.workspace)
         return
+    if args.command == "export" and not (args.workspace / Pipeline.DB_FILENAME).is_file():
+        parser.error("Export requires an existing reference workspace with a successful ingest")
     pipeline = Pipeline(args.workspace)
     if args.command == "demo":
         config_path = args.workspace / "demo-config.json"
@@ -69,7 +71,11 @@ def main():
             records = bounded_window(records, args.begin, args.end, args.max_events)
         print(json.dumps(pipeline.ingest(records), indent=2))
     elif args.command == "export":
-        print(export_snapshot(pipeline, args.workspace / "snapshots").resolve())
+        try:
+            snapshot = export_snapshot(pipeline, args.workspace / "snapshots")
+        except ValueError as error:
+            parser.error(str(error))
+        print(snapshot.resolve())
     else:
         cycles = args.cycles if args.command == "poll" else 1
         if not 1 <= cycles <= 100 or getattr(args, "interval", 300) < 30:

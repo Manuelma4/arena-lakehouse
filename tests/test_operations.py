@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from arena_lakehouse import cli
 from arena_lakehouse.engine import Pipeline, latest, team_stats
 from arena_lakehouse.operations import STAGES, StageLedger, bounded_window, validated_new_events
 from arena_lakehouse.schema import MatchEvent
@@ -147,3 +148,40 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+def test_cli_export_rejects_a_missing_workspace_without_creating_it(tmp_path, monkeypatch, capsys):
+    workspace = tmp_path / "missing"
+    monkeypatch.setattr("sys.argv", ["arena-lakehouse", "--workspace", str(workspace), "export"])
+
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 2
+    assert "existing reference workspace" in capsys.readouterr().err
+    assert not workspace.exists()
+
+
+def test_cli_export_requires_successful_ingest_in_an_existing_workspace(tmp_path, monkeypatch, capsys):
+    workspace = tmp_path / "existing"
+    Pipeline(workspace)
+    monkeypatch.setattr("sys.argv", ["arena-lakehouse", "--workspace", str(workspace), "export"])
+
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 2
+    assert "successful ingest" in capsys.readouterr().err
+    assert not (workspace / "snapshots").exists()
+
+
+def test_cli_export_uses_existing_successful_ingest(tmp_path, monkeypatch, capsys):
+    workspace = tmp_path / "existing"
+    Pipeline(workspace).ingest(generate(20, faults=False))
+    monkeypatch.setattr("sys.argv", ["arena-lakehouse", "--workspace", str(workspace), "export"])
+
+    cli.main()
+
+    selected = (workspace / "snapshots" / "LATEST").read_text(encoding="utf-8").strip()
+    assert capsys.readouterr().out.strip() == str((workspace / "snapshots" / selected).resolve())
+    assert (workspace / "snapshots" / selected / "manifest.json").is_file()

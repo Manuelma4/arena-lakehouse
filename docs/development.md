@@ -27,6 +27,10 @@ silently acquire different payloads.
 
 ## Replay and export
 
+Export uses an existing reference workspace with a successful ingest and at
+least one accepted observation. A missing workspace is rejected without
+creating it.
+
 ```bash
 arena-lakehouse --workspace data/replay replay observations.jsonl
 arena-lakehouse --workspace data/replay backfill observations.jsonl \
