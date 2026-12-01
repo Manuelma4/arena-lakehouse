@@ -67,7 +67,9 @@ arena-lakehouse --workspace data/real poll --provider football-data --cycles 3 -
 ```
 
 The collector preserves raw bodies privately, validates normalized observations
-and advances its cursor after a successful canonical transaction. Historical
+and advances its cursor after the canonical transaction and any required
+snapshot export succeed. An export failure leaves the cursor available for
+the next collection attempt. Historical
 downloads become available at collection time. [Provider notes](providers.md)
 describe rate limits and account-dependent coverage; no live account is verified
 by the offline tests.

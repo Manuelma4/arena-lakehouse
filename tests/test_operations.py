@@ -147,3 +147,46 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+def test_collection_export_failure_does_not_advance_the_cursor(tmp_path, monkeypatch):
+    from arena_lakehouse import cli
+
+    cursor = tmp_path / "football-data-cursor.json"
+    cursor.write_text("before", encoding="utf-8")
+    ingested = []
+    attempts = []
+
+    class Pipeline:
+        def __init__(self, path):
+            assert path == tmp_path
+
+        def ingest(self, events):
+            ingested.extend(events)
+            return {"accepted": int(len(ingested) == 1)}
+
+    def collect(provider, state_path, competition, pages):
+        assert provider == "football-data"
+        assert state_path == cursor and cursor.read_text() == "before"
+        return ["fixture event"], {"state": {"fixture": {"revision": 1}}, "returned": 1, "unsupported": 0}
+
+    def export(pipeline, output):
+        attempts.append(output)
+        if len(attempts) == 1:
+            raise OSError("snapshot export failed")
+        return output / "published"
+
+    monkeypatch.setattr(cli, "Pipeline", Pipeline)
+    monkeypatch.setattr(cli, "collect", collect)
+    monkeypatch.setattr(cli, "export_snapshot", export)
+    monkeypatch.setattr("sys.argv", [
+        "arena", "--workspace", str(tmp_path), "poll", "--provider", "football-data", "--cycles", "1",
+    ])
+    with pytest.raises(OSError, match="snapshot export failed"):
+        cli.main()
+    assert cursor.read_text() == "before"
+
+    cli.main()
+    assert json.loads(cursor.read_text()) == {"fixture": {"revision": 1}}
+    assert attempts == [tmp_path / "snapshots"] * 2
+    assert ingested == ["fixture event"] * 2

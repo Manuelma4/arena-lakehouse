@@ -78,10 +78,11 @@ def main():
             state_path = args.workspace / f"{args.provider}-cursor.json"
             events, meta = collect(args.provider, state_path, args.competition, args.pages)
             result = pipeline.ingest(events)
+            snapshot = export_snapshot(pipeline, args.workspace / "snapshots") if events else None
             commit_state(state_path, meta["state"])
             print(json.dumps(dict(**result, source_records=meta["returned"], unsupported=meta["unsupported"])))
-            if events:
-                print(export_snapshot(pipeline, args.workspace / "snapshots").resolve())
+            if snapshot is not None:
+                print(snapshot.resolve())
             if cycle + 1 < cycles:
                 time.sleep(args.interval)
 
