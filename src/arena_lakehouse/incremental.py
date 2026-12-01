@@ -421,9 +421,9 @@ def main():
         globals()[args.command](args.snapshot, args.workspace)
         return
     spark = session()
-    spark.sparkContext.setLogLevel("WARN")
-    pipeline = IncrementalPipeline(spark, args.workspace)
     try:
+        spark.sparkContext.setLogLevel("WARN")
+        pipeline = IncrementalPipeline(spark, args.workspace)
         if args.command == "resume":
             result = pipeline.resume(args.run_id)
         elif args.command == "export":

@@ -1,7 +1,11 @@
 """A scale verifier must still gate publication and surface failures."""
 
+import sys
+from types import SimpleNamespace
+
 import pytest
 
+from arena_lakehouse import incremental
 from arena_lakehouse.incremental import IncrementalPipeline
 
 
@@ -33,3 +37,30 @@ def test_default_demo_verification_and_deadline_are_retained(tmp_path):
     pipeline = IncrementalPipeline(None, tmp_path)
     assert pipeline.verification is None
     assert pipeline.bronze_timeout_seconds == 180
+
+
+@pytest.mark.parametrize("failure_point", ["log level", "workspace"])
+def test_spark_is_stopped_when_cli_setup_fails(tmp_path, monkeypatch, failure_point):
+    stopped = []
+
+    def fail():
+        raise OSError("setup failed")
+
+    def set_log_level(_level):
+        if failure_point == "log level":
+            fail()
+
+    def open_workspace(_spark, _workspace):
+        assert failure_point == "workspace"
+        fail()
+
+    spark = SimpleNamespace(
+        sparkContext=SimpleNamespace(setLogLevel=set_log_level),
+        stop=lambda: stopped.append(True),
+    )
+    monkeypatch.setattr(sys, "argv", ["arena-spark", "--workspace", str(tmp_path), "resume"])
+    monkeypatch.setattr(incremental, "session", lambda: spark)
+    monkeypatch.setattr(incremental, "IncrementalPipeline", open_workspace)
+    with pytest.raises(OSError, match="setup failed"):
+        incremental.main()
+    assert stopped == [True]
