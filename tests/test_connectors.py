@@ -138,3 +138,16 @@ def test_result_finishing_during_request_is_observed_after_response(tmp_path, mo
     archive = json.loads(open(meta["raw_archives"][0], encoding="utf-8").read())
     assert datetime.fromisoformat(archive["requested_at"]) == NOW
     assert datetime.fromisoformat(archive["observed_at"]) == NOW + timedelta(seconds=2)
+
+
+def test_commit_state_preserves_an_unrelated_temporary_file(tmp_path):
+    import json
+    from arena_lakehouse.connectors import commit_state
+
+    cursor = tmp_path / "cursor.json"
+    previous = tmp_path / "cursor.tmp"
+    previous.write_text("other process data", encoding="utf-8")
+    commit_state(cursor, {"fixture": {"hash": "example", "revision": 1}})
+    assert previous.read_text(encoding="utf-8") == "other process data"
+    assert json.loads(cursor.read_text()) == {"fixture": {"hash": "example", "revision": 1}}
+    assert set(tmp_path.iterdir()) == {cursor, previous}

@@ -6,6 +6,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 from pydantic import ValidationError
@@ -191,6 +192,7 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
 
 def commit_state(path: Path, state: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    with TemporaryDirectory(prefix=".cursor-", dir=path.parent) as stage:
+        temporary = Path(stage) / path.name
+        temporary.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)
