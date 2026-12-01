@@ -1,8 +1,10 @@
 """A scale verifier must still gate publication and surface failures."""
 
+import sys
+
 import pytest
 
-from arena_lakehouse.incremental import IncrementalPipeline
+from arena_lakehouse.incremental import IncrementalPipeline, benchmark
 
 
 def test_independent_verification_receives_actual_paths_and_propagates_failure(tmp_path):
@@ -33,3 +35,18 @@ def test_default_demo_verification_and_deadline_are_retained(tmp_path):
     pipeline = IncrementalPipeline(None, tmp_path)
     assert pipeline.verification is None
     assert pipeline.bronze_timeout_seconds == 180
+
+
+@pytest.mark.parametrize("contents", [(), ("gold/matches.parquet",), ("manifest.json",),
+                                      ("gold/matches.parquet", "manifest.json")])
+def test_benchmark_checks_snapshot_inputs_before_opening_spark(tmp_path, monkeypatch, contents):
+    snapshot = tmp_path / "snapshot"
+    for name in contents:
+        file = snapshot / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("{}", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "pyspark", None)
+    root = tmp_path / "output"
+    with pytest.raises(ValueError, match="benchmark snapshot requires"):
+        benchmark(snapshot, root)
+    assert not root.exists()

@@ -353,14 +353,23 @@ def scenario(snapshot: Path, root: Path):
 
 def benchmark(snapshot: Path, root: Path):
     """A measured file-layout experiment; identical values are mandatory."""
-    from pyspark.sql import functions as F
     if root.exists():
         raise ValueError("Benchmark needs a fresh output directory")
+    matches_path = snapshot / "gold/matches.parquet"
+    manifest_path = snapshot / "manifest.json"
+    if not matches_path.is_file() or not manifest_path.is_file():
+        raise ValueError("The benchmark snapshot requires gold/matches.parquet and manifest.json")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or not manifest.get("dataset_version"):
+        raise ValueError("The benchmark snapshot requires a manifest dataset_version")
+
+    from pyspark.sql import functions as F
+
     root.mkdir(parents=True)
     spark = session()
     spark.sparkContext.setLogLevel("WARN")
     try:
-        frame = spark.read.parquet(str(snapshot / "gold/matches.parquet"))
+        frame = spark.read.parquet(str(matches_path))
         tables = {}
         for name, partitions in (("many_files", 16), ("compacted", 2)):
             target = root / name
@@ -385,7 +394,7 @@ def benchmark(snapshot: Path, root: Path):
         import statistics
         before, after = (statistics.median(tables[n]["query_seconds"]) for n in ("many_files", "compacted"))
         report = dict(status="verified_locally", spark=spark.version, delta="4.4.0",
-            dataset_version=json.loads((snapshot / "manifest.json").read_text())["dataset_version"],
+            dataset_version=manifest["dataset_version"],
             rows=frame.count(), tables=tables, result_equal=True,
             median_query_speedup=before / after, improvement_observed=after < before,
             protocol="16 vs 2 partitions; 3 sequential cold/warm mixed queries per layout; local 2-core container",
