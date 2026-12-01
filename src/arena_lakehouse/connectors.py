@@ -116,11 +116,16 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
     token = os.environ.get("FOOTBALL_DATA_TOKEN" if provider == "football-data" else "PANDASCORE_TOKEN")
     if not token:
         raise ProviderError(f"Set {'FOOTBALL_DATA_TOKEN' if provider == 'football-data' else 'PANDASCORE_TOKEN'} in .env")
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    except ValueError as error:
+        raise ProviderError("Saved provider cursor must be a JSON object") from error
+    if not isinstance(state, dict):
+        raise ProviderError("Saved provider cursor must be a JSON object")
     owns_client = client is None
     client = client or httpx.Client(follow_redirects=False)
     now = clock or (lambda: datetime.now(timezone.utc))
     requested_at = now()
-    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     pending = dict(state)
     rows, unsupported, raw_archives = [], 0, []
 

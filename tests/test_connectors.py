@@ -138,3 +138,26 @@ def test_result_finishing_during_request_is_observed_after_response(tmp_path, mo
     archive = json.loads(open(meta["raw_archives"][0], encoding="utf-8").read())
     assert datetime.fromisoformat(archive["requested_at"]) == NOW
     assert datetime.fromisoformat(archive["observed_at"]) == NOW + timedelta(seconds=2)
+
+
+@pytest.mark.parametrize("contents", [b"{}", b"[]", b"null", b"{bad"])
+def test_cursor_must_be_a_json_object_before_collection(tmp_path, monkeypatch, contents):
+    monkeypatch.setenv("FOOTBALL_DATA_TOKEN", "test-only-not-a-real-token")
+    cursor = tmp_path / "cursor.json"
+    cursor.write_bytes(contents)
+    requests = []
+
+    def response(request):
+        requests.append(request)
+        return httpx.Response(200, json={"matches": []})
+
+    with httpx.Client(transport=httpx.MockTransport(response)) as client:
+        if contents == b"{}":
+            rows, _ = collect("football-data", cursor, client=client)
+            assert rows == [] and len(requests) == 1
+        else:
+            with pytest.raises(ProviderError, match="cursor must be a JSON object"):
+                collect("football-data", cursor, client=client)
+            assert requests == []
+            assert not (tmp_path / "provider_raw").exists()
+    assert cursor.read_bytes() == contents
