@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 import pytest
@@ -463,3 +464,34 @@ def test_foreground_forever_has_bounded_cadence_and_clean_interrupt_status(tmp_p
     assert status["status"] == "degraded" and status["last_error_code"] == "worker_interrupted"
     assert status["poll_counts"]["interrupted"] == 1
     assert status["last_success_at"] == "2026-10-06T12:00:00.000000Z"
+
+
+def test_status_publication_keeps_other_files_and_cleans_failed_staging(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.delenv("FOOTBALL_DATA_TOKEN")
+    with client_for({"matches": []}) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=clock)
+        worker.snapshots.mkdir(parents=True, exist_ok=True)
+        status = worker.snapshots / "LIVE_STATUS.json"
+        legacy_temporary = status.with_suffix(".tmp")
+        legacy_temporary.write_bytes(b"unrelated file")
+
+        first = worker.poll_once()
+        assert status_file(worker) == first
+        saved = status.read_bytes()
+        assert legacy_temporary.read_bytes() == b"unrelated file"
+        replace = Path.replace
+
+        def fail_status(path, target):
+            if target == status:
+                raise OSError("status replacement failed")
+            return replace(path, target)
+
+        clock.advance(60)
+        monkeypatch.setattr(Path, "replace", fail_status)
+        with pytest.raises(OSError, match="status replacement failed"):
+            worker.poll_once()
+
+        assert status.read_bytes() == saved
+        assert legacy_temporary.read_bytes() == b"unrelated file"
+        assert not list(worker.snapshots.glob(".LIVE_STATUS.json-*.tmp"))

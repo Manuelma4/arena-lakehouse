@@ -26,7 +26,7 @@ from .engine import Pipeline
 from .schema import digest
 from .snapshot import export_snapshot
 from .provider_publication import (
-    MAX_INTENT_BYTES, PublicationError, archive_references,
+    MAX_INTENT_BYTES, PublicationError, archive_references, atomic_json,
     canonical, checked, commit_selection, current_publication, describe_calendar,
     describe_canonical, parse_json, read_bytes, safe, sha256, validate_intent, Intent,
 )
@@ -52,17 +52,6 @@ def _utc(value):
 
 def _now():
     return datetime.now(timezone.utc)
-
-
-def _atomic_json(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps(value, indent=2, allow_nan=False, ensure_ascii=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    temporary.replace(path)
 
 
 class LiveFailure(RuntimeError):
@@ -372,7 +361,7 @@ class LiveWorker:
 
     def _publish_status(self, now):
         status = self._status(now)
-        _atomic_json(self.snapshots / "LIVE_STATUS.json", status)
+        atomic_json(self.snapshots / "LIVE_STATUS.json", status)
         return status
 
     def _candidate_snapshot(self):
