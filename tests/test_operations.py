@@ -1,5 +1,6 @@
 import itertools
 import json
+import sqlite3
 from datetime import datetime, timedelta
 
 import pytest
@@ -147,3 +148,41 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+def test_stage_transactions_close_connections_after_commit_and_rollback(tmp_path, monkeypatch):
+    opened = []
+    connect = StageLedger.connect
+
+    def track(ledger):
+        db = connect(ledger)
+        opened.append(db)
+        return db
+
+    monkeypatch.setattr(StageLedger, "connect", track)
+    try:
+        ledger = StageLedger(tmp_path)
+        run_id = ledger.create({"events": []})
+        callbacks = {stage: lambda _: None for stage in STAGES}
+        ledger.execute(run_id, callbacks)
+        assert ledger.job(run_id)["status"] == "succeeded"
+        assert len(ledger.attempts(run_id)) == len(STAGES)
+
+        # A forced SQL failure rolls back the insert and still closes the connection.
+        with pytest.raises(sqlite3.IntegrityError):
+            with ledger._transaction() as db:
+                db.execute(
+                    "INSERT INTO jobs SELECT 'transient', created_at, status, payload, error FROM jobs WHERE run_id=?",
+                    (run_id,),
+                )
+                db.execute("INSERT INTO jobs SELECT * FROM jobs WHERE run_id=?", (run_id,))
+        assert ledger.pending() is None
+        with pytest.raises(ValueError, match="Unknown run ID"):
+            ledger.job("transient")
+        assert opened
+        for db in opened:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                db.execute("SELECT 1")
+    finally:
+        for db in opened:
+            db.close()

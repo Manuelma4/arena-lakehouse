@@ -10,7 +10,7 @@ import os
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -82,7 +82,7 @@ class StageLedger:
     def __init__(self, root: Path):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        with self.connect() as db:
+        with self._transaction() as db:
             db.executescript("""
               CREATE TABLE IF NOT EXISTS jobs(run_id TEXT PRIMARY KEY, created_at TEXT,
                 status TEXT, payload TEXT, error TEXT);
@@ -95,6 +95,11 @@ class StageLedger:
         db = sqlite3.connect(self.root / "stages.db", timeout=30)
         db.row_factory = sqlite3.Row
         return db
+
+    @contextmanager
+    def _transaction(self):
+        with closing(self.connect()) as db, db:
+            yield db
 
     @contextmanager
     def writer(self):
@@ -125,7 +130,7 @@ class StageLedger:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def pending(self):
-        with self.connect() as db:
+        with self._transaction() as db:
             row = db.execute("SELECT run_id FROM jobs WHERE status != 'succeeded' ORDER BY rowid LIMIT 1").fetchone()
         return row[0] if row else None
 
@@ -133,12 +138,12 @@ class StageLedger:
         if self.pending():
             raise ValueError("Resume the unfinished run before submitting another batch")
         run_id = uuid.uuid4().hex
-        with self.connect() as db:
+        with self._transaction() as db:
             db.execute("INSERT INTO jobs VALUES (?,?,?,?,?)", (run_id, utc_now(), "pending", canonical(payload), None))
         return run_id
 
     def job(self, run_id):
-        with self.connect() as db:
+        with self._transaction() as db:
             row = db.execute("SELECT * FROM jobs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             raise ValueError("Unknown run ID")
@@ -147,7 +152,7 @@ class StageLedger:
         return result
 
     def attempts(self, run_id):
-        with self.connect() as db:
+        with self._transaction() as db:
             return [dict(r) for r in db.execute("SELECT * FROM attempts WHERE run_id=? ORDER BY rowid", (run_id,))]
 
     def execute(self, run_id, callbacks, fail_after=None, max_attempts=2):
@@ -158,7 +163,7 @@ class StageLedger:
         job = self.job(run_id)
         if job["status"] == "succeeded":
             return job
-        with self.connect() as db:
+        with self._transaction() as db:
             # Process death leaves a running attempt. Its Delta commit may have
             # succeeded, so mark interrupted and run that idempotent stage again.
             db.execute("UPDATE attempts SET status='interrupted',finished_at=? WHERE run_id=? AND status='running'",
@@ -172,13 +177,13 @@ class StageLedger:
                 for retry in range(max_attempts):
                     attempt = len(previous) + retry + 1
                     start = time.perf_counter()
-                    with self.connect() as db:
+                    with self._transaction() as db:
                         db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?)",
                                    (run_id, stage, attempt, utc_now(), None, "running", None, None,))
                     try:
                         callbacks[stage](job["payload"])
                     except Exception as error:
-                        with self.connect() as db:
+                        with self._transaction() as db:
                             db.execute("UPDATE attempts SET status='failed',finished_at=?,duration_seconds=?,error=? "
                                        "WHERE run_id=? AND stage=? AND attempt=?", (utc_now(), time.perf_counter() - start,
                                        type(error).__name__, run_id, stage, attempt))
@@ -186,17 +191,17 @@ class StageLedger:
                             time.sleep(0.25 * (retry + 1))
                             continue
                         raise
-                    with self.connect() as db:
+                    with self._transaction() as db:
                         db.execute("UPDATE attempts SET status='succeeded',finished_at=?,duration_seconds=? "
                                    "WHERE run_id=? AND stage=? AND attempt=?", (utc_now(), time.perf_counter() - start,
                                    run_id, stage, attempt))
                     break
                 if fail_after == stage:
                     raise RuntimeError(f"Injected failure after {stage} commit")
-            with self.connect() as db:
+            with self._transaction() as db:
                 db.execute("UPDATE jobs SET status='succeeded',error=NULL WHERE run_id=?", (run_id,))
         except Exception as error:
-            with self.connect() as db:
+            with self._transaction() as db:
                 db.execute("UPDATE jobs SET status='failed',error=? WHERE run_id=?", (type(error).__name__, run_id))
             raise
         return self.job(run_id)
