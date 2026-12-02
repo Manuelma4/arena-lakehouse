@@ -12,6 +12,8 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from .engine import history, latest, team_stats
 from .operations import STAGES, StageLedger, bounded_window, utc_now, validated_new_events
 from .schema import MatchEvent, canonical
@@ -420,6 +422,26 @@ def main():
     if args.command in ("scenario", "benchmark"):
         globals()[args.command](args.snapshot, args.workspace)
         return
+    if args.command in ("replay", "backfill"):
+        records = []
+        try:
+            with args.file.open(encoding="utf-8") as observations:
+                for number, line in enumerate(observations, start=1):
+                    if line.strip():
+                        try:
+                            records.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            parser.error(f"Invalid JSON on line {number} of the observations file")
+        except (OSError, UnicodeDecodeError):
+            parser.error("Cannot read the observations file as UTF-8")
+        if args.command == "backfill":
+            try:
+                records = bounded_window(records, args.begin, args.end, args.max_events)
+            except ValidationError:
+                parser.error("Backfill contains an observation that does not match the event schema")
+            except ValueError as error:
+                parser.error(str(error))
+
     spark = session()
     spark.sparkContext.setLogLevel("WARN")
     pipeline = IncrementalPipeline(spark, args.workspace)
@@ -430,9 +452,6 @@ def main():
             print(pipeline.export(args.output))
             return
         else:
-            records = [json.loads(line) for line in args.file.read_text(encoding="utf-8").splitlines() if line.strip()]
-            if args.command == "backfill":
-                records = bounded_window(records, args.begin, args.end, args.max_events)
             result = pipeline.replay(records, fail_after=getattr(args, "fail_after", None), reason=args.command)
         print(json.dumps(dict(run_id=result["run_id"], status=result["status"],
                              accepted=result["payload"]["accepted"], attempts=result["attempts"]), indent=2))
