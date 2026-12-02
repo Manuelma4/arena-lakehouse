@@ -1,4 +1,5 @@
 import random
+import sqlite3
 from datetime import datetime, timedelta
 
 import pytest
@@ -121,3 +122,35 @@ def test_only_upcoming_matches_keep_empty_gold_schema(tmp_path):
     table = pq.read_table(snapshot / "gold/team_stats.parquet")
     assert table.num_rows == 0
     assert {"team_name", "sport", "wins", "win_rate"} <= set(table.column_names)
+
+
+def test_reference_ingest_closes_its_write_transactions(tmp_path, monkeypatch):
+    opened = []
+    original = Pipeline.connect
+
+    def track(pipeline):
+        connection = original(pipeline)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(Pipeline, "connect", track)
+    try:
+        pipeline = Pipeline(tmp_path)
+        records = generate(20, faults=False)
+        with pytest.raises(RuntimeError, match="Injected failure"):
+            pipeline.ingest(records, fail_after=1)
+        result = pipeline.ingest(records)
+        assert result["accepted"] == len(records)
+        assert opened
+        for connection in opened:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                connection.execute("SELECT 1")
+        probe = original(pipeline)
+        try:
+            assert probe.execute("SELECT COUNT(*) FROM events").fetchone()[0] == len(records)
+            assert probe.execute("SELECT status FROM runs ORDER BY rowid").fetchall() == [("failed",), ("succeeded",)]
+        finally:
+            probe.close()
+    finally:
+        for connection in opened:
+            connection.close()
