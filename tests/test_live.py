@@ -463,3 +463,41 @@ def test_foreground_forever_has_bounded_cadence_and_clean_interrupt_status(tmp_p
     assert status["status"] == "degraded" and status["last_error_code"] == "worker_interrupted"
     assert status["poll_counts"]["interrupted"] == 1
     assert status["last_success_at"] == "2026-10-06T12:00:00.000000Z"
+
+
+@pytest.mark.parametrize(("role", "marker"), [
+    ("canonical", "LATEST"),
+    ("calendar", "CALENDAR_LATEST"),
+])
+def test_legacy_pointer_preserves_existing_temp_and_cleans_failed_staging(
+    tmp_path, monkeypatch, role, marker,
+):
+    with client_for({"matches": []}) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock())
+        directory = worker.snapshots if role == "canonical" else worker.root / "calendars"
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / marker
+        sentinel = target.with_suffix(".tmp")
+        sentinel.write_bytes(b"other writer\n")
+        selection = {"calendar": None, "canonical": None}
+        selection[role] = {"basename": "new-version"}
+
+        worker._legacy_pointers(selection)
+
+        assert target.read_bytes() == b"new-version\n"
+        assert sentinel.read_bytes() == b"other writer\n"
+        replace = type(target).replace
+
+        def fail_pointer_replace(path, destination):
+            if destination == target:
+                raise OSError("replacement blocked")
+            return replace(path, destination)
+
+        monkeypatch.setattr(type(target), "replace", fail_pointer_replace)
+        selection[role] = {"basename": "unpublished-version"}
+        with pytest.raises(OSError, match="replacement blocked"):
+            worker._legacy_pointers(selection)
+
+        assert target.read_bytes() == b"new-version\n"
+        assert sentinel.read_bytes() == b"other writer\n"
+        assert set(directory.glob(f".{marker}-*")) == set()

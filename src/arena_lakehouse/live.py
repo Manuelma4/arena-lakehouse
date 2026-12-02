@@ -14,6 +14,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import httpx
@@ -405,12 +406,13 @@ class LiveWorker:
             if selection[role] is not None:
                 target = directory / pointer
                 safe(target)
-                temporary = target.with_suffix(".tmp")
-                with temporary.open("w", encoding="ascii", newline="\n") as handle:
-                    handle.write(selection[role]["basename"] + "\n")
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                temporary.replace(target)
+                with TemporaryDirectory(dir=target.parent, prefix=f".{target.name}-") as staging:
+                    temporary = Path(staging) / target.name
+                    with temporary.open("w", encoding="ascii", newline="\n") as handle:
+                        handle.write(selection[role]["basename"] + "\n")
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    temporary.replace(target)
 
     def _finish_prepared(self, row):
         intent = validate_intent(self.root, row["intent"], now=self.clock(), started_at=row["started_at"])
