@@ -1,7 +1,12 @@
 """A scale verifier must still gate publication and surface failures."""
 
+import sys
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
+from arena_lakehouse import incremental
 from arena_lakehouse.incremental import IncrementalPipeline
 
 
@@ -33,3 +38,23 @@ def test_default_demo_verification_and_deadline_are_retained(tmp_path):
     pipeline = IncrementalPipeline(None, tmp_path)
     assert pipeline.verification is None
     assert pipeline.bronze_timeout_seconds == 180
+
+
+@pytest.mark.parametrize("experiment", ["scenario", "benchmark"])
+def test_failed_experiment_setup_stops_spark(tmp_path, monkeypatch, experiment):
+    # The benchmark imports its SQL helpers before creating a session.
+    pyspark = ModuleType("pyspark")
+    pyspark.__path__ = []
+    sql = ModuleType("pyspark.sql")
+    sql.functions = object()
+    monkeypatch.setitem(sys.modules, "pyspark", pyspark)
+    monkeypatch.setitem(sys.modules, "pyspark.sql", sql)
+
+    snapshot = tmp_path / "synthetic"
+    (snapshot / "bronze").mkdir(parents=True)
+    (snapshot / "bronze/events.jsonl").write_text("", encoding="utf-8")
+    spark = Mock(sparkContext=SimpleNamespace(setLogLevel=Mock(side_effect=RuntimeError("log setup failed"))))
+    monkeypatch.setattr(incremental, "session", lambda: spark)
+    with pytest.raises(RuntimeError, match="log setup failed"):
+        getattr(incremental, experiment)(snapshot, tmp_path / "workspace")
+    spark.stop.assert_called_once_with()

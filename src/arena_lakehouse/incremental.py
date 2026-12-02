@@ -254,11 +254,11 @@ def scenario(snapshot: Path, root: Path):
                 team_a_id="football:sole-a", team_a="Sole Atlas", team_b_id="football:sole-b", team_b="Sole Boreal")
     records = records + [lone]
     spark = session()
-    spark.sparkContext.setLogLevel("WARN")
-    start = time.perf_counter()
-    pipeline = IncrementalPipeline(spark, root)
-    runs = []
     try:
+        spark.sparkContext.setLogLevel("WARN")
+        start = time.perf_counter()
+        pipeline = IncrementalPipeline(spark, root)
+        runs = []
         first = pipeline.replay(records, reason="initial_replay")
         runs.append(first["run_id"])
         count = pipeline._read("bronze_observations").count()
@@ -358,8 +358,8 @@ def benchmark(snapshot: Path, root: Path):
         raise ValueError("Benchmark needs a fresh output directory")
     root.mkdir(parents=True)
     spark = session()
-    spark.sparkContext.setLogLevel("WARN")
     try:
+        spark.sparkContext.setLogLevel("WARN")
         frame = spark.read.parquet(str(snapshot / "gold/matches.parquet"))
         tables = {}
         for name, partitions in (("many_files", 16), ("compacted", 2)):
