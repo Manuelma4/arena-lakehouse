@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -149,29 +150,38 @@ def write_workload(config: WorkloadConfig, destination: Path):
         raise ValueError("Workload destination must be new; retain previous evidence")
     destination.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".scale-build-", dir=destination.parent))
-    (stage / "shards").mkdir()
-    files, shards, total = {}, [], 0
-    iterator = iter_observations(config)
-    while total < config.observations:
-        name = f"shards/{len(shards):06d}.jsonl"
-        checksum, rows, size = hashlib.sha256(), 0, 0
-        with (stage / name).open("wb") as handle:
-            for row in islice(iterator, config.shard_observations):
-                line = (canonical(row) + "\n").encode("utf-8")
-                handle.write(line)
-                checksum.update(line)
-                rows += 1
-                size += len(line)
-        files[name] = checksum.hexdigest()
-        shards.append(dict(path=name, observations=rows, bytes=size, sha256=files[name]))
-        total += rows
-    manifest = dict(workload_version=WORKLOAD_VERSION, config=asdict(config), files=files, shards=shards,
-                    received_observations=total, base_unique_observations=total, matches=total // 2,
-                    duplicate_observations=0, fault_observations=0, correction_observations=0,
-                    **_bounds(config),
-                    data_kind="synthetic", algorithm="integer-sha256-and-bounded-hash-sort-v1")
-    manifest["dataset_version"] = _hash(manifest)[:16]
-    _write_json(stage / "manifest.json", manifest)
+    try:
+        (stage / "shards").mkdir()
+        files, shards, total = {}, [], 0
+        iterator = iter_observations(config)
+        while total < config.observations:
+            name = f"shards/{len(shards):06d}.jsonl"
+            checksum, rows, size = hashlib.sha256(), 0, 0
+            with (stage / name).open("wb") as handle:
+                for row in islice(iterator, config.shard_observations):
+                    line = (canonical(row) + "\n").encode("utf-8")
+                    handle.write(line)
+                    checksum.update(line)
+                    rows += 1
+                    size += len(line)
+            if rows != min(config.shard_observations, config.observations - total):
+                raise ValueError("Workload generator ended before the expected observation count")
+            files[name] = checksum.hexdigest()
+            shards.append(dict(path=name, observations=rows, bytes=size, sha256=files[name]))
+            total += rows
+        manifest = dict(workload_version=WORKLOAD_VERSION, config=asdict(config), files=files, shards=shards,
+                        received_observations=total, base_unique_observations=total, matches=total // 2,
+                        duplicate_observations=0, fault_observations=0, correction_observations=0,
+                        **_bounds(config),
+                        data_kind="synthetic", algorithm="integer-sha256-and-bounded-hash-sort-v1")
+        manifest["dataset_version"] = _hash(manifest)[:16]
+        _write_json(stage / "manifest.json", manifest)
+    except BaseException as error:
+        try:
+            shutil.rmtree(stage)
+        except OSError as cleanup_error:
+            error.add_note(f"Could not remove incomplete workload stage: {cleanup_error}")
+        raise
     if destination.exists():
         raise ValueError("Workload destination appeared during generation; staging evidence retained")
     stage.replace(destination)

@@ -181,3 +181,25 @@ def test_large_python_oracle_run_rejected_before_workspace_writes(tmp_path):
     with pytest.raises(ValueError, match="limited to 10000"):
         run_scenario(root, tmp_path / "scenario")
     assert not (tmp_path / "scenario").exists()
+
+
+
+def test_failed_workload_generation_removes_only_its_incomplete_stage(tmp_path, monkeypatch):
+    from arena_lakehouse import scale
+
+    other = tmp_path / ".scale-build-other"
+    other.mkdir()
+    observations = scale.iter_observations
+
+    def incomplete(spec):
+        yield next(observations(spec))
+        raise OSError("generated stream interrupted")
+
+    monkeypatch.setattr(scale, "iter_observations", incomplete)
+    with pytest.raises(OSError, match="stream interrupted"):
+        write_workload(config(), tmp_path / "new")
+
+    assert list(tmp_path.iterdir()) == [other]
+    monkeypatch.setattr(scale, "iter_observations", observations)
+    manifest = write_workload(config(), tmp_path / "new")
+    assert validate_workload(tmp_path / "new") == manifest
