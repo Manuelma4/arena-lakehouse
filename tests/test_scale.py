@@ -181,3 +181,33 @@ def test_large_python_oracle_run_rejected_before_workspace_writes(tmp_path):
     with pytest.raises(ValueError, match="limited to 10000"):
         run_scenario(root, tmp_path / "scenario")
     assert not (tmp_path / "scenario").exists()
+
+
+
+def test_workload_validation_checks_shards_against_the_first_manifest(tmp_path, monkeypatch):
+    from arena_lakehouse import scale
+
+    root = tmp_path / "workload"
+    write_workload(config(), root)
+    path = root / "manifest.json"
+    original = path.read_bytes()
+    spurious = json.loads(original)
+    shard = spurious["shards"][0]
+    shard["sha256"] = "0" * 64
+    spurious["files"][shard["path"]] = shard["sha256"]
+    del spurious["dataset_version"]
+    spurious["dataset_version"] = hashlib.sha256(canonical(spurious).encode()).hexdigest()[:16]
+    path.write_text(json.dumps(spurious), encoding="utf-8")
+    read_manifest = scale._manifest
+
+    def change_after_read(directory):
+        manifest, spec = read_manifest(directory)
+        path.write_bytes(original)
+        return manifest, spec
+
+    monkeypatch.setattr(scale, "_manifest", change_after_read)
+    with pytest.raises(ValueError, match="shard checksum"):
+        validate_workload(root)
+
+    monkeypatch.setattr(scale, "_manifest", read_manifest)
+    assert validate_workload(root) == json.loads(original)

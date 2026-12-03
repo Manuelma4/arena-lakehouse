@@ -229,6 +229,10 @@ def iter_batches(root: Path):
     """Hash and parse a bounded shard before yielding any of its observations."""
     root = Path(root)
     manifest, _config = _manifest(root)
+    yield from _iter_manifest_batches(root, manifest)
+
+
+def _iter_manifest_batches(root, manifest):
     for shard in manifest["shards"]:
         path = root / shard["path"]
         if path.stat().st_size != shard["bytes"]:
@@ -253,9 +257,10 @@ def iter_batches(root: Path):
 
 def validate_workload(root: Path):
     """Verify all bytes, contracts and deterministic rows without a full dataset list."""
+    root = Path(root)
     manifest, config = _manifest(root)
     expected, total = iter_observations(config), 0
-    for batch in iter_batches(root):
+    for batch in _iter_manifest_batches(root, manifest):
         for row in batch:
             if row != next(expected):
                 raise ValueError("Workload row differs from its deterministic configuration")
