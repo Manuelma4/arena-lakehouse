@@ -301,3 +301,29 @@ def test_invalid_resource_batch_bound_rejected_before_database_creation(tmp_path
     with pytest.raises(ValueError, match="batch_rows"):
         ScaleOracle(tmp_path / "must-not-exist.db", batch_rows=batch_rows)
     assert not (tmp_path / "must-not-exist.db").exists()
+
+
+def test_scale_oracle_closes_database_when_existing_schema_is_incompatible(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    database = tmp_path / "oracle.db"
+    connect = sqlite3.connect
+    with closing(connect(database)) as setup, setup:
+        setup.execute("CREATE TABLE ingest_totals (old_column TEXT)")
+    opened = []
+
+    def track(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        opened.append(db)
+        return db
+
+    monkeypatch.setattr("arena_lakehouse.scale_oracle.sqlite3.connect", track)
+    with pytest.raises(sqlite3.OperationalError, match="columns"):
+        ScaleOracle(database)
+
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
+    with closing(connect(database)) as db:
+        assert db.execute("PRAGMA table_info(ingest_totals)").fetchone()[1] == "old_column"

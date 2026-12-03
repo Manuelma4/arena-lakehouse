@@ -92,23 +92,27 @@ class ScaleOracle:
         self._generation = None
         self._reference_cache = None
         self.db = sqlite3.connect(self.database_path, timeout=30)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("PRAGMA temp_store=FILE")
-        self.db.execute("PRAGMA cache_size=-16384")
-        self.db.execute("PRAGMA mmap_size=0")
-        columns = ",".join(
-            f'"{name}" {"INTEGER" if name in _INTEGERS else "TEXT"}' for name in EVENT_COLUMNS
-        )
-        self.db.executescript(f"""
-          CREATE TABLE IF NOT EXISTS observations ({columns}, payload TEXT NOT NULL,
-            PRIMARY KEY(match_id,revision), UNIQUE(event_id));
-          CREATE TABLE IF NOT EXISTS ingest_totals (
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            received INTEGER NOT NULL, accepted INTEGER NOT NULL, replayed INTEGER NOT NULL);
-          INSERT OR IGNORE INTO ingest_totals VALUES(1,0,0,0);
-        """)
+        try:
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA temp_store=FILE")
+            self.db.execute("PRAGMA cache_size=-16384")
+            self.db.execute("PRAGMA mmap_size=0")
+            columns = ",".join(
+                f'"{name}" {"INTEGER" if name in _INTEGERS else "TEXT"}' for name in EVENT_COLUMNS
+            )
+            self.db.executescript(f"""
+              CREATE TABLE IF NOT EXISTS observations ({columns}, payload TEXT NOT NULL,
+                PRIMARY KEY(match_id,revision), UNIQUE(event_id));
+              CREATE TABLE IF NOT EXISTS ingest_totals (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                received INTEGER NOT NULL, accepted INTEGER NOT NULL, replayed INTEGER NOT NULL);
+              INSERT OR IGNORE INTO ingest_totals VALUES(1,0,0,0);
+            """)
+        except BaseException:
+            self.db.close()
+            raise
 
     def __enter__(self):
         return self
