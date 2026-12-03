@@ -121,3 +121,31 @@ def test_only_upcoming_matches_keep_empty_gold_schema(tmp_path):
     table = pq.read_table(snapshot / "gold/team_stats.parquet")
     assert table.num_rows == 0
     assert {"team_name", "sport", "wins", "win_rate"} <= set(table.column_names)
+
+
+
+def test_reference_pipeline_closes_connections_after_commit_and_rollback(tmp_path, monkeypatch):
+    import sqlite3
+
+    opened = []
+    connect = Pipeline.connect
+
+    def track(pipeline):
+        connection = connect(pipeline)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(Pipeline, "connect", track)
+    records = generate(20, faults=False)
+    pipeline = Pipeline(tmp_path / "workspace")
+    with pytest.raises(RuntimeError, match="Injected failure"):
+        pipeline.ingest(records, fail_after=1)
+    assert pipeline.events() == []
+    assert pipeline.quality()["summary"]["last_run_status"] == "failed"
+
+    pipeline.ingest(records)
+    assert pipeline.events()
+    assert pipeline.quality()["summary"]["last_run_status"] == "succeeded"
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")

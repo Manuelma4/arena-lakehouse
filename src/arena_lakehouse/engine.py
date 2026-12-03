@@ -9,6 +9,7 @@ import sqlite3
 import time
 import uuid
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -75,7 +76,7 @@ class Pipeline:
     def __init__(self, root: Path):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.executescript("""
               CREATE TABLE IF NOT EXISTS events(event_id TEXT PRIMARY KEY, match_id TEXT,
                 revision INTEGER, payload_hash TEXT, payload TEXT, UNIQUE(match_id, revision));
@@ -100,10 +101,10 @@ class Pipeline:
         landing.mkdir(exist_ok=True)
         (landing / f"{run_id}.jsonl").write_text(
             "\n".join(canonical(r) for r in records) + "\n", encoding="utf-8")
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute("INSERT INTO runs VALUES (?,?,?,?,?)", (run_id, now, "running", None, None))
         try:
-            with self.connect() as db:
+            with closing(self.connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 for index, raw in enumerate(records):
                     if fail_after is not None and index == fail_after:
@@ -190,7 +191,7 @@ class Pipeline:
                 db.execute("UPDATE runs SET status='succeeded',duration_seconds=? WHERE run_id=?",
                            (time.perf_counter() - start, run_id))
         except Exception as error:
-            with self.connect() as db:
+            with closing(self.connect()) as db, db:
                 db.execute("UPDATE runs SET status='failed',duration_seconds=?,error=? WHERE run_id=?",
                            (time.perf_counter() - start, type(error).__name__, run_id))
             raise
@@ -202,11 +203,11 @@ class Pipeline:
         db.execute("INSERT OR IGNORE INTO quarantine VALUES (?,?,?)", (key, reason, canonical(raw)))
 
     def events(self):
-        with self.connect() as db:
+        with closing(self.connect()) as db:
             return [json.loads(x[0]) for x in db.execute("SELECT payload FROM events ORDER BY match_id,revision")]
 
     def quality(self):
-        with self.connect() as db:
+        with closing(self.connect()) as db:
             counts = dict(db.execute("SELECT reason,COUNT(*) FROM quarantine GROUP BY reason"))
             total = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
             last_run = db.execute("SELECT run_id,status FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
