@@ -433,7 +433,11 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
              "Research publication cannot predate observed source evidence")
     destination = Path(destination)
     _require(not destination.exists() and not destination.is_symlink(), "Research destination already exists")
-    _require(destination.resolve() != Path(staging).resolve(), "Research cannot overwrite staging input")
+    resolved = destination.resolve()
+    source = Path(staging).resolve()
+    _require(not resolved.is_relative_to(source)
+             and not any(parent.exists() and parent.samefile(source) for parent in resolved.parents),
+             "Research destination must be outside the staging package")
     matches = [dict(row, edition_id=row["source_id"]) for row in sorted(data.matches, key=lambda row: row["match_id"])]
     history = [dict(row, edition_id=row["source_id"]) for row in
                sorted(data.history, key=lambda row: (row["match_id"], row["revision"]))]

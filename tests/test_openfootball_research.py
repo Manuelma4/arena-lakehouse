@@ -590,3 +590,20 @@ def test_worldcup_offline_fixture_and_packaged_trusted_bytes_are_identical():
     packaged = files('arena_lakehouse').joinpath('resources/worldcup_2026.json').read_bytes()
     offline = (Path(__file__).parent / 'fixtures/worldcup-2026-pinned.json').read_bytes()
     assert packaged == offline and hashlib.sha256(packaged).hexdigest() == WORLD_CUP_SHA256
+
+
+
+@pytest.mark.parametrize("use_alias", [False, True])
+def test_research_export_preserves_staging_inventory(staging, tmp_path, use_alias):
+    original = {path.relative_to(staging): path.read_bytes() for path in staging.rglob("*") if path.is_file()}
+    if use_alias:
+        parent = tmp_path / "alias"
+        parent.symlink_to(staging, target_is_directory=True)
+    else:
+        parent = staging
+
+    with pytest.raises(ResearchValidationError, match="outside the staging package"):
+        publish_research(staging, parent / "new" / "research", generated_at=NOW + timedelta(hours=1))
+
+    assert not (staging / "new").exists()
+    assert {path.relative_to(staging): path.read_bytes() for path in staging.rglob("*") if path.is_file()} == original
