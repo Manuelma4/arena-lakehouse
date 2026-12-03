@@ -147,3 +147,23 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+
+def test_backfill_stops_requesting_rows_on_the_first_over_budget_observation():
+    records = generate(20, faults=False)
+    start = min(datetime.fromisoformat(event["observed_at"]) for event in records)
+    representative = next(event for event in records if datetime.fromisoformat(event["observed_at"]) == start)
+
+    def inputs():
+        yield representative
+        yield representative
+        pytest.fail("the selector requested a third record after exceeding the event budget")
+
+    with pytest.raises(ValueError, match="event budget"):
+        bounded_window(inputs(), start.isoformat(), (start + timedelta(days=1)).isoformat(), max_events=1)
+    assert bounded_window([representative], start.isoformat(), (start + timedelta(days=1)).isoformat(),
+                          max_events=1) == [representative]
+    for invalid in (True, 1.5):
+        with pytest.raises(ValueError, match="max_events"):
+            bounded_window([], start.isoformat(), (start + timedelta(days=1)).isoformat(), max_events=invalid)
