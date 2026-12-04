@@ -147,3 +147,13 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+def test_spark_candidate_rejects_repeated_persisted_event_ids():
+    first, second = [row for row in generate(30, faults=False)
+                     if row['status'] == 'finished' and row['sport'] == 'football'][:2]
+    collision = dict(second, event_id=first['event_id'])
+    for history in ([first, collision], [collision, first]):
+        with pytest.raises(ValueError, match='Repeated event ID in persisted history'):
+            validated_new_events(history, [])
+    assert validated_new_events([first, second], []) == []
