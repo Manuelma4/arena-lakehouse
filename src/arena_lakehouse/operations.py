@@ -153,11 +153,15 @@ class StageLedger:
     def execute(self, run_id, callbacks, fail_after=None, max_attempts=2):
         if fail_after is not None and fail_after not in STAGES:
             raise ValueError("Unknown injected failure stage")
-        if not 1 <= max_attempts <= 3:
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
             raise ValueError("Stage retries must be 1..3")
         job = self.job(run_id)
         if job["status"] == "succeeded":
             return job
+        completed = {attempt["stage"] for attempt in self.attempts(run_id) if attempt["status"] == "succeeded"}
+        missing = [stage for stage in STAGES if stage not in completed and not callable(callbacks.get(stage))]
+        if missing:
+            raise ValueError(f"Missing stage callbacks: {', '.join(missing)}")
         with self.connect() as db:
             # Process death leaves a running attempt. Its Delta commit may have
             # succeeded, so mark interrupted and run that idempotent stage again.

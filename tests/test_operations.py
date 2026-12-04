@@ -147,3 +147,26 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+def test_stage_configuration_errors_leave_the_new_run_untouched(tmp_path):
+    ledger = StageLedger(tmp_path)
+    run = ledger.create({"sample": 1})
+    seen = []
+    callbacks = {stage: lambda payload, stage=stage: seen.append(stage) for stage in STAGES}
+
+    for invalid in (True, 1.5):
+        with pytest.raises(ValueError, match="Stage retries"):
+            ledger.execute(run, callbacks, max_attempts=invalid)
+        assert ledger.job(run)["status"] == "pending"
+        assert ledger.attempts(run) == []
+        assert seen == []
+
+    with pytest.raises(ValueError, match=STAGES[-1]):
+        ledger.execute(run, {stage: callbacks[stage] for stage in STAGES[:-1]})
+    assert ledger.job(run)["status"] == "pending"
+    assert ledger.attempts(run) == []
+    assert seen == []
+
+    assert ledger.execute(run, callbacks)["status"] == "succeeded"
+    assert seen == list(STAGES)
