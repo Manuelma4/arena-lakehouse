@@ -130,11 +130,15 @@ class StageLedger:
         return row[0] if row else None
 
     def create(self, payload):
-        if self.pending():
-            raise ValueError("Resume the unfinished run before submitting another batch")
         run_id = uuid.uuid4().hex
         with self.connect() as db:
-            db.execute("INSERT INTO jobs VALUES (?,?,?,?,?)", (run_id, utc_now(), "pending", canonical(payload), None))
+            inserted = db.execute(
+                """INSERT INTO jobs
+                   SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE status != 'succeeded')""",
+                (run_id, utc_now(), "pending", canonical(payload), None),
+            ).rowcount
+            if inserted != 1:
+                raise ValueError("Resume the unfinished run before submitting another batch")
         return run_id
 
     def job(self, run_id):

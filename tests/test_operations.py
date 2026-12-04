@@ -147,3 +147,33 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+def test_parallel_stage_creates_leave_one_unfinished_run(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ledger = StageLedger(tmp_path)
+    start = Barrier(2, timeout=5)
+    preflight = Barrier(2, timeout=5)
+    pending = StageLedger.pending
+
+    def synchronized_pending(self):
+        existing = pending(self)
+        preflight.wait()
+        return existing
+
+    monkeypatch.setattr(StageLedger, 'pending', synchronized_pending)
+
+    def create(value):
+        start.wait()
+        try:
+            return StageLedger(tmp_path).create({'sample': value})
+        except ValueError as error:
+            assert 'Resume the unfinished run' in str(error)
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        created = [run for run in pool.map(create, (1, 2)) if run is not None]
+    assert len(created) == 1
+    assert pending(ledger) == created[0]
