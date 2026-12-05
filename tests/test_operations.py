@@ -147,3 +147,12 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('value', [1730000000, 1730000000.5, '1730000000'])
+def test_event_clocks_require_explicit_datetimes(value):
+    row = next(item for item in generate(30, faults=False) if item['status'] == 'scheduled')
+    with pytest.raises(ValueError, match='ISO 8601 or a datetime'):
+        MatchEvent.model_validate(dict(row, observed_at=value))
+    clock = datetime.fromisoformat(row['observed_at'])
+    assert MatchEvent.model_validate(dict(row, observed_at=clock)).row() == row

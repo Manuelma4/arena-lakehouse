@@ -28,14 +28,21 @@ class MatchEvent(BaseModel):
     score_b: int | None = Field(default=None, ge=0, le=50, strict=True)
     best_of: int = Field(default=1, ge=1, le=9, strict=True)
 
-    @field_validator("start_time", "observed_at", "completed_at")
+    @field_validator("start_time", "observed_at", "completed_at", mode="before")
     @classmethod
     def utc(cls, value):
-        if value is not None:
-            if value.tzinfo is None:
-                raise ValueError("Timezone-aware timestamps are required")
-            return value.astimezone(timezone.utc)
-        return value
+        if value is None:
+            return None
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value)
+            except ValueError as error:
+                raise ValueError("Timestamps must be ISO 8601 or a datetime") from error
+        if not isinstance(value, datetime):
+            raise ValueError("Timestamps must be ISO 8601 or a datetime")
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Timezone-aware timestamps are required")
+        return value.astimezone(timezone.utc)
 
     @model_validator(mode="after")
     def consistency(self):
