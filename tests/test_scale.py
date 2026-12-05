@@ -181,3 +181,18 @@ def test_large_python_oracle_run_rejected_before_workspace_writes(tmp_path):
     with pytest.raises(ValueError, match="limited to 10000"):
         run_scenario(root, tmp_path / "scenario")
     assert not (tmp_path / "scenario").exists()
+
+
+@pytest.mark.parametrize("old,new", [
+    ('"config":', '"config":{},"config":'),
+    ('"observations":100', '"observations":2,"observations":100'),
+])
+def test_manifest_rejects_repeated_members_before_batch_yield(tmp_path, old, new):
+    root = tmp_path / "workload"
+    write_workload(config(), root)
+    path = root / "manifest.json"
+    manifest = json.dumps(json.loads(path.read_text()), separators=(",", ":"))
+    assert old in manifest
+    path.write_text(manifest.replace(old, new, 1))
+    with pytest.raises(ValueError, match="Duplicate workload manifest key"):
+        next(iter_batches(root))

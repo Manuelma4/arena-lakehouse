@@ -178,6 +178,15 @@ def write_workload(config: WorkloadConfig, destination: Path):
     return manifest
 
 
+def _manifest_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate workload manifest key")
+        fields[key] = value
+    return fields
+
+
 def _manifest(root):
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
@@ -185,7 +194,7 @@ def _manifest(root):
     path = root / "manifest.json"
     if path.is_symlink() or path.stat().st_size > 1_000_000:
         raise ValueError("Invalid workload manifest")
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_manifest_fields)
     if not isinstance(manifest, dict) or manifest.get("workload_version") != WORKLOAD_VERSION:
         raise ValueError("Unsupported workload contract")
     config = WorkloadConfig(**manifest["config"])
