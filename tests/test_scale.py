@@ -181,3 +181,25 @@ def test_large_python_oracle_run_rejected_before_workspace_writes(tmp_path):
     with pytest.raises(ValueError, match="limited to 10000"):
         run_scenario(root, tmp_path / "scenario")
     assert not (tmp_path / "scenario").exists()
+
+
+@pytest.mark.parametrize(('field', 'value', 'error'), [
+    ('config', None, 'Invalid workload config'),
+    ('config', {}, 'Invalid workload config'),
+    ('shards', [None, None, None], 'Invalid workload shard metadata'),
+])
+def test_bad_workload_metadata_reports_a_contract_error(tmp_path, field, value, error):
+    root = tmp_path / 'workload'
+    manifest = write_workload(config(), root)
+    manifest[field] = value
+    del manifest['dataset_version']
+    manifest['dataset_version'] = hashlib.sha256(canonical(manifest).encode()).hexdigest()[:16]
+    (root / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    with pytest.raises(ValueError, match=error):
+        validate_workload(root)
+
+
+def test_workload_manifest_must_be_a_file(tmp_path):
+    (tmp_path / 'manifest.json').mkdir()
+    with pytest.raises(ValueError, match='Invalid workload manifest'):
+        validate_workload(tmp_path)

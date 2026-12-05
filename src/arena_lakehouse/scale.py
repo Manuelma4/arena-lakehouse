@@ -183,12 +183,15 @@ def _manifest(root):
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Workload must be a regular directory")
     path = root / "manifest.json"
-    if path.is_symlink() or path.stat().st_size > 1_000_000:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
         raise ValueError("Invalid workload manifest")
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("workload_version") != WORKLOAD_VERSION:
         raise ValueError("Unsupported workload contract")
-    config = WorkloadConfig(**manifest["config"])
+    try:
+        config = WorkloadConfig(**manifest.get("config", {}))
+    except TypeError as error:
+        raise ValueError("Invalid workload config") from error
     identity = {k: v for k, v in manifest.items() if k != "dataset_version"}
     if manifest.get("dataset_version") != _hash(identity)[:16]:
         raise ValueError("Workload manifest identity mismatch")
@@ -199,7 +202,8 @@ def _manifest(root):
     for index, shard in enumerate(manifest["shards"]):
         name = f"shards/{index:06d}.jsonl"
         rows = min(config.shard_observations, config.observations - index * config.shard_observations)
-        if (set(shard) != {"path", "observations", "bytes", "sha256"} or shard["path"] != name
+        if (not isinstance(shard, dict) or set(shard) != {"path", "observations", "bytes", "sha256"}
+                or shard["path"] != name
                 or type(shard["observations"]) is not int or shard["observations"] != rows
                 or type(shard["bytes"]) is not int or not 1 <= shard["bytes"] <= rows * 8192
                 or not isinstance(shard["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", shard["sha256"])):
