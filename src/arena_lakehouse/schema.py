@@ -64,8 +64,8 @@ class MatchEvent(BaseModel):
         return row
 
 
-def canonical(value: dict) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def canonical(value: dict, *, allow_nan: bool = True) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=allow_nan)
 
 
 def digest(value: dict) -> str:

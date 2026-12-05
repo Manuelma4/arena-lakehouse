@@ -177,3 +177,13 @@ def test_parallel_stage_creates_leave_one_unfinished_run(tmp_path, monkeypatch):
         created = [run for run in pool.map(create, (1, 2)) if run is not None]
     assert len(created) == 1
     assert pending(ledger) == created[0]
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
+def test_stage_ledger_refuses_nonfinite_json_without_creating_a_run(tmp_path, value):
+    ledger = StageLedger(tmp_path)
+    with pytest.raises(ValueError, match='JSON compliant'):
+        ledger.create({'nested': [value]})
+    assert ledger.pending() is None
+    run = ledger.create({'nested': [1.5, None]})
+    assert ledger.job(run)['payload'] == {'nested': [1.5, None]}
