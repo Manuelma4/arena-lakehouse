@@ -157,3 +157,15 @@ def test_spark_candidate_rejects_repeated_persisted_event_ids():
         with pytest.raises(ValueError, match='Repeated event ID in persisted history'):
             validated_new_events(history, [])
     assert validated_new_events([first, second], []) == []
+
+
+def test_persisted_history_rejects_repeated_revision_with_distinct_observations():
+    rows = generate(30, faults=False)
+    old = next(row for row in rows if row['status'] == 'finished' and row['sport'] == 'football')
+    moved = datetime.fromisoformat(old['observed_at']) + timedelta(minutes=5)
+    same_revision = dict(old, event_id=old['event_id'] + '-other', observed_at=moved.isoformat())
+    for history in ([old, same_revision], [same_revision, old]):
+        with pytest.raises(ValueError, match='Repeated match revision in persisted history'):
+            validated_new_events(history, [])
+    legitimate = dict(same_revision, revision=old['revision'] + 1)
+    assert validated_new_events([old, legitimate], []) == []

@@ -35,7 +35,10 @@ def validated_new_events(existing, records):
         event = MatchEvent.model_validate(raw).row()
         if event["event_id"] in by_id:
             raise ValueError("Repeated event ID in persisted history")
-        by_version[(event["match_id"], event["revision"])] = event
+        key = event["match_id"], event["revision"]
+        if key in by_version:
+            raise ValueError("Repeated match revision in persisted history")
+        by_version[key] = event
         by_id[event["event_id"]] = event
         grouped.setdefault(event["match_id"], []).append(event)
     accepted = []
