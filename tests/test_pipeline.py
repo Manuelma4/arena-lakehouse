@@ -121,3 +121,21 @@ def test_only_upcoming_matches_keep_empty_gold_schema(tmp_path):
     table = pq.read_table(snapshot / "gold/team_stats.parquet")
     assert table.num_rows == 0
     assert {"team_name", "sport", "wins", "win_rate"} <= set(table.column_names)
+
+
+def test_snapshot_generation_cannot_precede_its_latest_observation(tmp_path):
+    import json
+    from datetime import timezone
+
+    pipeline = Pipeline(tmp_path / "pipeline")
+    pipeline.ingest(generate(30, faults=False))
+    output = tmp_path / "snapshots"
+    cutoff = datetime.fromisoformat(max(row["observed_at"] for row in pipeline.events()))
+    with pytest.raises(ValueError, match="generation precedes its observation cutoff"):
+        export_snapshot(pipeline, output, with_predictions=False, generated_at=cutoff - timedelta(microseconds=1))
+    assert not output.exists()
+    same_instant = cutoff.astimezone(timezone(timedelta(hours=-5)))
+    snapshot = export_snapshot(pipeline, output, with_predictions=False, generated_at=same_instant)
+    manifest = json.loads((snapshot / "manifest.json").read_text())
+    assert datetime.fromisoformat(manifest["generated_at"]) == cutoff
+    assert datetime.fromisoformat(manifest["as_of"]) == cutoff
