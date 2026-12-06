@@ -115,6 +115,7 @@ class Pipeline:
                         quarantined += 1
                         continue
                     if db.execute("SELECT 1 FROM blocked WHERE event_id=?", (event["event_id"],)).fetchone():
+                        self._quarantine(db, event, "conflicting_revision")
                         quarantined += 1
                         continue
                     if db.execute("SELECT 1 FROM blocked_matches WHERE match_id=?", (event["match_id"],)).fetchone():

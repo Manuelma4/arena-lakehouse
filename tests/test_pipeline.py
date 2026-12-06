@@ -121,3 +121,20 @@ def test_only_upcoming_matches_keep_empty_gold_schema(tmp_path):
     table = pq.read_table(snapshot / "gold/team_stats.parquet")
     assert table.num_rows == 0
     assert {"team_name", "sport", "wins", "win_rate"} <= set(table.column_names)
+
+
+def test_blocked_event_uses_quarantine_for_new_payloads_and_deduplicates_replay(tmp_path):
+    pipeline = Pipeline(tmp_path / "pipeline")
+    first = next(event for event in generate(30, faults=False)
+                 if event["sport"] == "football" and event["status"] == "finished")
+    changed = dict(first, score_a=first["score_a"] + 1)
+    third = dict(first, score_a=first["score_a"] + 2)
+    assert pipeline.ingest([first, changed])["quarantined"] == 1
+    assert pipeline.quality()["summary"]["quarantined"] == 2
+
+    assert pipeline.ingest([third])["quarantined"] == 1
+    assert pipeline.events() == []
+    assert pipeline.quality()["summary"]["quarantined"] == 3
+
+    assert pipeline.ingest([first, changed, third])["quarantined"] == 3
+    assert pipeline.quality()["summary"]["quarantined"] == 3
