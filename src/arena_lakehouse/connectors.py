@@ -41,7 +41,10 @@ def request_json(client, url, headers, params, attempts=3):
             time.sleep(delay)
             continue
         response.raise_for_status()
-        return response.json()
+        try:
+            return response.json()
+        except ValueError:
+            raise ProviderError("Provider returned invalid JSON") from None
     raise ProviderError("Provider request failed")
 
 

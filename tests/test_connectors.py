@@ -138,3 +138,22 @@ def test_result_finishing_during_request_is_observed_after_response(tmp_path, mo
     archive = json.loads(open(meta["raw_archives"][0], encoding="utf-8").read())
     assert datetime.fromisoformat(archive["requested_at"]) == NOW
     assert datetime.fromisoformat(archive["observed_at"]) == NOW + timedelta(seconds=2)
+
+
+def test_invalid_provider_json_reports_an_unavailable_collection_and_keeps_cursor(tmp_path, monkeypatch):
+    monkeypatch.setenv("FOOTBALL_DATA_TOKEN", "test-only-not-a-real-token")
+    cursor = tmp_path / "cursor.json"
+    cursor.write_text("{}")
+    attempts = []
+
+    def response(request):
+        attempts.append(request)
+        return httpx.Response(200, content=b"fixture response arrived incomplete")
+
+    with httpx.Client(transport=httpx.MockTransport(response)) as client:
+        with pytest.raises(ProviderError, match="invalid JSON") as error:
+            collect("football-data", cursor, client=client)
+    assert "fixture response" not in str(error.value)
+    assert len(attempts) == 1
+    assert cursor.read_text() == "{}"
+    assert not (tmp_path / "provider_raw").exists()
