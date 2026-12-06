@@ -116,10 +116,17 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
     token = os.environ.get("FOOTBALL_DATA_TOKEN" if provider == "football-data" else "PANDASCORE_TOKEN")
     if not token:
         raise ProviderError(f"Set {'FOOTBALL_DATA_TOKEN' if provider == 'football-data' else 'PANDASCORE_TOKEN'} in .env")
+    clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def now():
+        value = clock()
+        if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Collection requires an aware clock")
+        return value
+
+    requested_at = now()
     owns_client = client is None
     client = client or httpx.Client(follow_redirects=False)
-    now = clock or (lambda: datetime.now(timezone.utc))
-    requested_at = now()
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     pending = dict(state)
     rows, unsupported, raw_archives = [], 0, []

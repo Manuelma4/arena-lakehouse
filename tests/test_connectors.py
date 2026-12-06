@@ -138,3 +138,23 @@ def test_result_finishing_during_request_is_observed_after_response(tmp_path, mo
     archive = json.loads(open(meta["raw_archives"][0], encoding="utf-8").read())
     assert datetime.fromisoformat(archive["requested_at"]) == NOW
     assert datetime.fromisoformat(archive["observed_at"]) == NOW + timedelta(seconds=2)
+
+
+@pytest.mark.parametrize(("which", "requests"), [("requested_at", 0), ("received_at", 1)])
+def test_invalid_collection_clock_stops_before_writing_archive(tmp_path, monkeypatch, which, requests):
+    monkeypatch.setenv("FOOTBALL_DATA_TOKEN", "test-only-not-a-real-token")
+    cursor = tmp_path / "cursor.json"
+    attempts = []
+    values = iter([NOW.replace(tzinfo=None), NOW] if which == "requested_at"
+                  else [NOW, NOW.replace(tzinfo=None), NOW])
+
+    def respond(request):
+        attempts.append(request)
+        return httpx.Response(200, json={"matches": [FOOTBALL]})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ValueError, match="Collection requires an aware clock"):
+            collect("football-data", cursor, client=client, clock=lambda: next(values))
+    assert len(attempts) == requests
+    assert not (tmp_path / "provider_raw").exists()
+    assert not cursor.exists()
