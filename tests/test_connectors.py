@@ -138,3 +138,20 @@ def test_result_finishing_during_request_is_observed_after_response(tmp_path, mo
     archive = json.loads(open(meta["raw_archives"][0], encoding="utf-8").read())
     assert datetime.fromisoformat(archive["requested_at"]) == NOW
     assert datetime.fromisoformat(archive["observed_at"]) == NOW + timedelta(seconds=2)
+
+
+@pytest.mark.parametrize("score", [None, {"fullTime": None}, {"fullTime": {"home": 2, "away": None}}])
+def test_missing_final_football_scores_do_not_abort_a_valid_batch(tmp_path, monkeypatch, score):
+    import json
+    from pathlib import Path
+
+    monkeypatch.setenv("FOOTBALL_DATA_TOKEN", "test-only-not-a-real-token")
+    incomplete = dict(FOOTBALL, id=900, score=score)
+    with httpx.Client(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"matches": [incomplete, FOOTBALL]}))) as client:
+        rows, evidence = collect("football-data", tmp_path / "cursor.json", client=client)
+    assert [row["match_id"] for row in rows] == ["football-data:100"]
+    assert evidence["returned"] == 2 and evidence["unsupported"] == 1
+    assert "football-data:900" not in evidence["state"]
+    source = json.loads(Path(evidence["raw_archives"][0]).read_text())
+    assert source["payload"]["matches"][0] == incomplete

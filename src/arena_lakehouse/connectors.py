@@ -51,8 +51,10 @@ def normalize_football(raw: dict, observed_at: datetime) -> dict | None:
                 "SUSPENDED": "postponed", "CANCELLED": "cancelled", "AWARDED": "finished"}
     if raw.get("status") not in statuses or not raw.get("homeTeam", {}).get("id") or not raw.get("awayTeam", {}).get("id"):
         return None
-    score = raw.get("score", {}).get("fullTime", {})
+    score = (raw.get("score") or {}).get("fullTime") or {}
     status = statuses[raw["status"]]
+    if status == "finished" and (score.get("home") is None or score.get("away") is None):
+        return None
     # No historical availability is fabricated: results become known at collection time.
     return dict(match_id=f"football-data:{raw['id']}", provider="football-data", sport="football",
                 competition=raw["competition"]["name"], team_a_id=f"football-data:{raw['homeTeam']['id']}",
