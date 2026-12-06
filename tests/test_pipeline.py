@@ -121,3 +121,29 @@ def test_only_upcoming_matches_keep_empty_gold_schema(tmp_path):
     table = pq.read_table(snapshot / "gold/team_stats.parquet")
     assert table.num_rows == 0
     assert {"team_name", "sport", "wins", "win_rate"} <= set(table.column_names)
+
+
+def test_failed_snapshot_build_cleans_its_stage_and_keeps_latest(tmp_path, monkeypatch):
+    from arena_lakehouse import snapshot
+
+    pipeline = Pipeline(tmp_path / "pipeline")
+    pipeline.ingest(generate(30, faults=False))
+    output = tmp_path / "snapshots"
+    existing = export_snapshot(pipeline, output, with_predictions=False)
+    previous = {path.name for path in output.iterdir()}
+    pointer = output / "LATEST"
+    original = pointer.read_bytes()
+
+    def fail_write(*args, **kwargs):
+        raise OSError("fixture write failure")
+
+    with monkeypatch.context() as context:
+        context.setattr(snapshot.pq, "write_table", fail_write)
+        with pytest.raises(OSError, match="fixture write failure"):
+            export_snapshot(pipeline, output, with_predictions=False)
+
+    assert {path.name for path in output.iterdir()} == previous
+    assert pointer.read_bytes() == original
+    assert (existing / "manifest.json").is_file()
+    retry = export_snapshot(pipeline, output, with_predictions=False)
+    assert pointer.read_text() == retry.name
