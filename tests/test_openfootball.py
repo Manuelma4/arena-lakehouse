@@ -433,3 +433,27 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+def test_failed_staging_export_removes_only_its_incomplete_directory(tmp_path, monkeypatch):
+    collector = OpenFootballCollector(tmp_path / "staging")
+    collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW)
+    destination = tmp_path / "exports" / "example"
+    unrelated = destination.with_name("example.tmp-preserved")
+    unrelated.mkdir(parents=True)
+    (unrelated / "receipt").write_text("another export", encoding="utf-8")
+
+    def fail_write(_table, target, **_kwargs):
+        target.write_bytes(b"partial Parquet")
+        raise OSError("fixture disk error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pq, "write_table", fail_write)
+        with pytest.raises(OSError, match="fixture disk error"):
+            collector.export(destination)
+    assert list(destination.parent.iterdir()) == [unrelated]
+    assert (unrelated / "receipt").read_text(encoding="utf-8") == "another export"
+
+    manifest = collector.export(destination)
+    assert manifest["matches"] == 1
+    assert (destination / "manifest.json").is_file()

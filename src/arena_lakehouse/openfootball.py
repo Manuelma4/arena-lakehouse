@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 import pyarrow as pa
@@ -548,24 +549,25 @@ class OpenFootballCollector:
                 return [dict(zip(columns, row)) for row in cursor]
             quarantine, polls = records("quarantine"), records("polls")
         output.parent.mkdir(parents=True, exist_ok=True)
-        temporary = output.with_name(output.name + ".tmp-" + uuid.uuid4().hex)
-        temporary.mkdir()
-        for name, rows in (("matches", current), ("history", history), ("sources", sources),
-                           ("quarantine", quarantine), ("polls", polls)):
-            (temporary / f"{name}.json").write_text(_json(rows) + "\n", encoding="utf-8")
-        schema = parquet_schema(self.staging_version)
-        for name, rows in (("matches", current), ("history", history)):
-            pq.write_table(pa.Table.from_pylist(rows, schema=schema), temporary / f"{name}.parquet", compression="zstd")
-        files = {path.name: _hash(path.read_bytes()) for path in sorted(temporary.iterdir())}
-        manifest = dict(staging_version=self.staging_version, data_kind="open_data", provider="openfootball",
-            license="CC0-1.0", license_url=LICENSE_URL, canonical_compatible=False,
-            generated_at=_utc(datetime.now(timezone.utc)), matches=len(current), revisions=len(history),
-            quarantine_rows=len(quarantine), sources=len(sources), files=files,
-            precision_note="Source dates/local wall times have no inferred UTC kickoff or completion instant"
-            if self.staging_version == STAGING_VERSION else
-            "UTC kickoff is derived only from an explicit source numeric offset; completion remains unknown")
-        (temporary / "manifest.json").write_text(_json(manifest) + "\n", encoding="utf-8")
-        os.replace(temporary, output)
+        with TemporaryDirectory(dir=output.parent, prefix=output.name + ".tmp-") as directory:
+            temporary = Path(directory) / "package"
+            temporary.mkdir()
+            for name, rows in (("matches", current), ("history", history), ("sources", sources),
+                               ("quarantine", quarantine), ("polls", polls)):
+                (temporary / f"{name}.json").write_text(_json(rows) + "\n", encoding="utf-8")
+            schema = parquet_schema(self.staging_version)
+            for name, rows in (("matches", current), ("history", history)):
+                pq.write_table(pa.Table.from_pylist(rows, schema=schema), temporary / f"{name}.parquet", compression="zstd")
+            files = {path.name: _hash(path.read_bytes()) for path in sorted(temporary.iterdir())}
+            manifest = dict(staging_version=self.staging_version, data_kind="open_data", provider="openfootball",
+                license="CC0-1.0", license_url=LICENSE_URL, canonical_compatible=False,
+                generated_at=_utc(datetime.now(timezone.utc)), matches=len(current), revisions=len(history),
+                quarantine_rows=len(quarantine), sources=len(sources), files=files,
+                precision_note="Source dates/local wall times have no inferred UTC kickoff or completion instant"
+                if self.staging_version == STAGING_VERSION else
+                "UTC kickoff is derived only from an explicit source numeric offset; completion remains unknown")
+            (temporary / "manifest.json").write_text(_json(manifest) + "\n", encoding="utf-8")
+            os.replace(temporary, output)
         return manifest
 
 
