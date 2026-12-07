@@ -131,12 +131,19 @@ class Source:
 
 
 def load_sources(path: Path) -> dict[str, Source]:
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    if payload.get("catalogue_version") not in {"1.0", "2.0"} or payload.get("license") != "CC0-1.0":
+    payload = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_object)
+    if (not isinstance(payload, dict) or payload.get("catalogue_version") not in ("1.0", "2.0")
+            or payload.get("license") != "CC0-1.0"):
         raise ValueError("Unsupported source catalogue or license")
+    rows = payload.get("sources")
+    if not isinstance(rows, list):
+        raise ValueError("Source catalogue sources must be a list")
     sources, scopes = {}, set()
-    for row in payload["sources"]:
-        source = Source(**row)
+    for row in rows:
+        try:
+            source = Source(**row)
+        except TypeError as error:
+            raise ValueError("Invalid source catalogue entry") from error
         if source.source_id in sources:
             raise ValueError("Duplicate source ID")
         scope = (source.competition_id, source.season)

@@ -433,3 +433,17 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+@pytest.mark.parametrize(("payload", "message"), [
+    ('{"catalogue_version":"1.0","license":"wrong","license":"CC0-1.0","sources":[]}', "Duplicate JSON key"),
+    ('[]', "Unsupported source catalogue"),
+    ('{"catalogue_version":"1.0","license":"CC0-1.0","sources":{}}', "sources must be a list"),
+    ('{"catalogue_version":"1.0","license":"CC0-1.0","sources":[{}]}', "Invalid source catalogue entry"),
+])
+def test_load_sources_rejects_malformed_catalogues(tmp_path, payload, message):
+    path = tmp_path / "sources.json"
+    path.write_text(payload, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        load_sources(path)
