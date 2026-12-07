@@ -433,3 +433,24 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+def test_validate_reads_only_up_to_the_local_body_limit(tmp_path, monkeypatch, capsys):
+    from arena_lakehouse.openfootball import main
+
+    payload = body(MATCH)
+    path = tmp_path / "synthetic.json"
+    path.write_bytes(payload)
+    workspace = tmp_path / "not-created"
+    command = ["--workspace", str(workspace), "validate", "--source", SOURCE.source_id, "--file", str(path)]
+    monkeypatch.setattr("arena_lakehouse.openfootball.MAX_BYTES", len(payload))
+    main(command)
+    assert json.loads(capsys.readouterr().out)["changed"] == 1
+    assert not workspace.exists()
+
+    path.write_bytes(payload + b"\n")
+    with pytest.raises(SystemExit) as error:
+        main(command)
+    assert error.value.code == 2
+    assert "exceeds the 10 MB staging bound" in capsys.readouterr().err
+    assert not workspace.exists()

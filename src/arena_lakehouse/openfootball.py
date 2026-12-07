@@ -614,8 +614,14 @@ def main(argv=None):
     else:
         source = load_sources(args.sources)[args.source]
         if args.command == "validate":
-            result = asdict(collector.ingest_bytes(source, args.file.read_bytes(),
-                           observed_at=datetime.now(timezone.utc), dry_run=True))
+            try:
+                with args.file.open("rb") as stream:
+                    body = stream.read(MAX_BYTES + 1)
+            except OSError:
+                parser.error("Cannot read the local source file")
+            if len(body) > MAX_BYTES:
+                parser.error("Local source body exceeds the 10 MB staging bound")
+            result = asdict(collector.ingest_bytes(source, body, observed_at=datetime.now(timezone.utc), dry_run=True))
         else:
             result = asdict(collector.collect(source, dry_run=args.dry_run))
     print(json.dumps(result, indent=2, ensure_ascii=False))
