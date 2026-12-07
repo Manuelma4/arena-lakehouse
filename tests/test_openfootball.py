@@ -433,3 +433,28 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+def test_staging_connection_is_closed_when_schema_initialization_fails(tmp_path, monkeypatch):
+    actual_connect = sqlite3.connect
+    opened = []
+
+    def refuse_table_creation(*args, **kwargs):
+        connection = actual_connect(*args, **kwargs)
+        opened.append(connection)
+        connection.set_authorizer(
+            lambda operation, *_: sqlite3.SQLITE_DENY if operation == sqlite3.SQLITE_CREATE_TABLE else sqlite3.SQLITE_OK
+        )
+        return connection
+
+    collector = OpenFootballCollector(tmp_path)
+    monkeypatch.setattr(sqlite3, "connect", refuse_table_creation)
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            collector._connect()
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            opened[0].execute("SELECT 1")
+    finally:
+        for connection in opened:
+            connection.close()

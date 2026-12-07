@@ -323,29 +323,29 @@ class OpenFootballCollector:
         self.workspace.mkdir(parents=True, exist_ok=True)
         existing = self.state_path.exists()
         connection = sqlite3.connect(self.state_path, timeout=5)
-        if existing:
-            try:
+        try:
+            if existing:
                 self._check_version(connection)
-            except Exception:
-                connection.close()
-                raise
-        connection.executescript("""
-            CREATE TABLE IF NOT EXISTS sources(source_id TEXT PRIMARY KEY, fingerprint TEXT, source_json TEXT);
-            CREATE TABLE IF NOT EXISTS cache(source_id TEXT PRIMARY KEY, sha256 TEXT, etag TEXT,
-                last_modified TEXT, archive_path TEXT);
-            CREATE TABLE IF NOT EXISTS current(match_id TEXT PRIMARY KEY, source_id TEXT,
-                business_hash TEXT, revision INTEGER, row_json TEXT);
-            CREATE TABLE IF NOT EXISTS history(event_id TEXT PRIMARY KEY, source_id TEXT,
-                match_id TEXT, revision INTEGER, observed_at TEXT, row_json TEXT);
-            CREATE TABLE IF NOT EXISTS quarantine(source_id TEXT, sha256 TEXT, row_index INTEGER,
-                reason TEXT, observed_at TEXT, raw_json TEXT, UNIQUE(source_id,sha256,row_index,reason));
-            CREATE TABLE IF NOT EXISTS polls(poll_id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
-                status TEXT, sha256 TEXT, changed INTEGER, quarantined INTEGER);
-        """)
-        if not existing:
-            connection.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)")
-            connection.execute("INSERT INTO metadata VALUES ('staging_version',?)", [self.staging_version])
-            connection.commit()
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS sources(source_id TEXT PRIMARY KEY, fingerprint TEXT, source_json TEXT);
+                CREATE TABLE IF NOT EXISTS cache(source_id TEXT PRIMARY KEY, sha256 TEXT, etag TEXT,
+                    last_modified TEXT, archive_path TEXT);
+                CREATE TABLE IF NOT EXISTS current(match_id TEXT PRIMARY KEY, source_id TEXT,
+                    business_hash TEXT, revision INTEGER, row_json TEXT);
+                CREATE TABLE IF NOT EXISTS history(event_id TEXT PRIMARY KEY, source_id TEXT,
+                    match_id TEXT, revision INTEGER, observed_at TEXT, row_json TEXT);
+                CREATE TABLE IF NOT EXISTS quarantine(source_id TEXT, sha256 TEXT, row_index INTEGER,
+                    reason TEXT, observed_at TEXT, raw_json TEXT, UNIQUE(source_id,sha256,row_index,reason));
+                CREATE TABLE IF NOT EXISTS polls(poll_id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
+                    status TEXT, sha256 TEXT, changed INTEGER, quarantined INTEGER);
+            """)
+            if not existing:
+                connection.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)")
+                connection.execute("INSERT INTO metadata VALUES ('staging_version',?)", [self.staging_version])
+                connection.commit()
+        except BaseException:
+            connection.close()
+            raise
         return connection
 
     def _read_cache(self, source):
