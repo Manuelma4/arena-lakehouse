@@ -433,3 +433,21 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+def test_conditional_cache_checks_archive_size_before_recording_a_poll(tmp_path, monkeypatch):
+    payload = body(MATCH)
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(304))) as client:
+        collector = OpenFootballCollector(tmp_path, client, min_interval=0)
+        first = collector.ingest_bytes(SOURCE, payload, observed_at=NOW, validators={"etag": '"v1"'})
+        archive = tmp_path / first.archive_path
+        monkeypatch.setattr("arena_lakehouse.openfootball.MAX_BYTES", len(payload))
+        assert collector.collect(SOURCE, observed_at=NOW + timedelta(minutes=1)).status == "not_modified"
+        monkeypatch.setattr("arena_lakehouse.openfootball.MAX_BYTES", len(payload) - 1)
+
+        with pytest.raises(AcquisitionError, match="missing or corrupt archive"):
+            collector.collect(SOURCE, observed_at=NOW + timedelta(minutes=2))
+
+    assert archive.read_bytes() == payload
+    with sqlite3.connect(collector.state_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM polls").fetchone()[0] == 2

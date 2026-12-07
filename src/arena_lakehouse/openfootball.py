@@ -47,6 +47,14 @@ def _hash(value):
     return hashlib.sha256(value if isinstance(value, bytes) else _json(value).encode()).hexdigest()
 
 
+def _archive_matches(path: Path, checksum: str) -> bool:
+    if not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        body = stream.read(MAX_BYTES + 1)
+    return len(body) <= MAX_BYTES and _hash(body) == checksum
+
+
 def _object(pairs):
     result = {}
     for key, value in pairs:
@@ -423,7 +431,7 @@ class OpenFootballCollector:
             if not cache:
                 raise AcquisitionError("304 has no previously archived source")
             archive = self.workspace / cache["archive_path"]
-            if not archive.is_file() or _hash(archive.read_bytes()) != cache["sha256"]:
+            if not _archive_matches(archive, cache["sha256"]):
                 raise AcquisitionError("Conditional response cannot use a missing or corrupt archive")
             report = self._apply(source, None, observed_at, dry_run, cache, "not_modified")
         else:
@@ -447,7 +455,7 @@ class OpenFootballCollector:
             archive = self.workspace / archive_path
             archive.parent.mkdir(parents=True, exist_ok=True)
             if archive.exists():
-                if _hash(archive.read_bytes()) != checksum:
+                if not _archive_matches(archive, checksum):
                     raise AcquisitionError("Existing content-addressed archive is corrupt")
             else:
                 temporary = archive.with_suffix("." + uuid.uuid4().hex + ".tmp")
