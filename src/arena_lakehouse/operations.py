@@ -70,11 +70,14 @@ def bounded_window(records, start, end, max_events=100_000):
     begin, finish = begin.astimezone(timezone.utc), finish.astimezone(timezone.utc)
     if not timedelta(0) < finish - begin <= timedelta(days=31):
         raise ValueError("Backfill must cover more than zero and at most 31 days")
-    if not 1 <= max_events <= 100_000:
+    if type(max_events) is not int or not 1 <= max_events <= 100_000:
         raise ValueError("max_events must be 1..100000")
-    selected = [r for r in records if begin <= MatchEvent.model_validate(r).observed_at < finish]
-    if len(selected) > max_events:
-        raise ValueError("Backfill exceeds its event budget; split the window")
+    selected = []
+    for record in records:
+        if begin <= MatchEvent.model_validate(record).observed_at < finish:
+            if len(selected) == max_events:
+                raise ValueError("Backfill exceeds its event budget; split the window")
+            selected.append(record)
     return selected
 
 

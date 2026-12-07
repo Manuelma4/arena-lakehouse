@@ -34,9 +34,14 @@ arena-lakehouse --workspace data/replay backfill observations.jsonl \
 arena-lakehouse --workspace data/replay export
 ```
 
-Backfill bounds apply to observation availability time. Snapshot directories are
-immutable; `snapshots/LATEST` names the latest completed export. The complete
-interface is defined in [CONTRACT.md](../CONTRACT.md).
+Both commands parse UTF-8 JSONL before opening the workspace. Invalid JSON
+reports its line number. Replay validates the event schema during ingestion and
+quarantines rejected observations. Backfill checks the schema before opening
+the workspace. It selects events by observation availability
+and stops parsing at the first event beyond the configured budget. A backfill
+within budget scans the entire file. Snapshot directories are immutable.
+`snapshots/LATEST` names the latest completed export. See the
+[snapshot contract](../CONTRACT.md).
 
 ## Spark container
 

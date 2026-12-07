@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from arena_lakehouse import cli
 from arena_lakehouse.engine import Pipeline, latest, team_stats
 from arena_lakehouse.operations import STAGES, StageLedger, bounded_window, validated_new_events
 from arena_lakehouse.schema import MatchEvent
@@ -147,3 +148,85 @@ def test_demo_workspace_configuration_cannot_be_mixed(tmp_path, monkeypatch, cap
         main()
     assert error.value.code == 2
     assert "another seed/match configuration" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("command", "content", "options", "message"), [
+    ("replay", "\n{bad json}\n", [], "Invalid JSON on line 2"),
+    ("backfill", "", ["--from", "2025-01-01", "--to", "2025-01-02"], "must include a timezone"),
+    ("backfill", '{"unrecognized": "synthetic"}', ["--from", "2024-12-01T00:00Z", "--to", "2025-01-01T00:00Z"],
+     "does not match the event schema"),
+])
+def test_bad_replay_input_leaves_new_workspace_uncreated(tmp_path, monkeypatch, capsys, command, content, options, message):
+    observations = tmp_path / "observations.jsonl"
+    observations.write_text(content, encoding="utf-8")
+    workspace = tmp_path / "new-workspace"
+    args = ["arena-lakehouse", "--workspace", str(workspace), command, str(observations), *options]
+    monkeypatch.setattr("sys.argv", args)
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not workspace.exists()
+
+
+@pytest.mark.parametrize("command", ["replay", "backfill"])
+def test_valid_replay_input_creates_a_workspace_and_accepts_event(tmp_path, monkeypatch, capsys, command):
+    source = tmp_path / "observations.jsonl"
+    source.write_text(json.dumps(generate(20, faults=False)[0]), encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    args = ["arena-lakehouse", "--workspace", str(workspace), command, str(source)]
+    if command == "backfill":
+        args += ["--from", "2024-12-01T00:00:00Z", "--to", "2025-01-01T00:00:00Z"]
+    monkeypatch.setattr("sys.argv", args)
+    cli.main()
+    assert json.loads(capsys.readouterr().out)["accepted"] == 1
+    assert len(Pipeline(workspace).events()) == 1
+
+
+def test_backfill_stops_requesting_rows_on_the_first_over_budget_observation():
+    records = generate(20, faults=False)
+    start = min(datetime.fromisoformat(event["observed_at"]) for event in records)
+    representative = next(event for event in records if datetime.fromisoformat(event["observed_at"]) == start)
+
+    def inputs():
+        yield representative
+        yield representative
+        pytest.fail("the selector requested a third record after exceeding the event budget")
+
+    with pytest.raises(ValueError, match="event budget"):
+        bounded_window(inputs(), start.isoformat(), (start + timedelta(days=1)).isoformat(), max_events=1)
+    assert bounded_window([representative], start.isoformat(), (start + timedelta(days=1)).isoformat(),
+                          max_events=1) == [representative]
+    for invalid in (True, 1.5):
+        with pytest.raises(ValueError, match="max_events"):
+            bounded_window([], start.isoformat(), (start + timedelta(days=1)).isoformat(), max_events=invalid)
+
+
+def test_backfill_budget_precedes_unread_tail_and_workspace_creation(tmp_path, monkeypatch, capsys):
+    record = generate(20, faults=False)[0]
+    start = datetime.fromisoformat(record["observed_at"])
+    source = tmp_path / "observations.jsonl"
+    source.write_text(json.dumps(record) + "\n" + json.dumps(record) + "\n{bad json}\n", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr("sys.argv", [
+        "arena-lakehouse", "--workspace", str(workspace), "backfill", str(source),
+        "--from", start.isoformat(), "--to", (start + timedelta(days=1)).isoformat(), "--max-events", "1",
+    ])
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
+    assert "exceeds its event budget" in capsys.readouterr().err
+    assert not workspace.exists()
+
+
+def test_replay_quarantines_an_invalid_event_after_parsing_jsonl(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "synthetic.jsonl"
+    source.write_text('{"unknown":"fixture"}\n', encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr("sys.argv", [
+        "arena-lakehouse", "--workspace", str(workspace), "replay", str(source),
+    ])
+    cli.main()
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["accepted"] == 0 and counts["quarantined"] == 1
+    assert Pipeline(workspace).events() == []
