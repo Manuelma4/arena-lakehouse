@@ -473,8 +473,8 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".tmp-" + uuid.uuid4().hex)
     temporary.mkdir()
-    (temporary / "gold").mkdir()
     try:
+        (temporary / "gold").mkdir()
         for name, payload in payloads.items():
             (temporary / f"{name}.json").write_text(_json(payload) + "\n", encoding="utf-8")
         pq.write_table(pa.Table.from_pylist(matches, schema=_schema(True, staging_version)), temporary / "gold/matches.parquet",
@@ -498,7 +498,8 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
             # Only explicitly named files we created; no recursive delete or input mutation.
             for name in RESEARCH_FILES | {"manifest.json"}:
                 (temporary / name).unlink(missing_ok=True)
-            (temporary / "gold").rmdir()
+            if (temporary / "gold").is_dir():
+                (temporary / "gold").rmdir()
             temporary.rmdir()
 
 

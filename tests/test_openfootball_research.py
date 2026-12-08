@@ -590,3 +590,29 @@ def test_worldcup_offline_fixture_and_packaged_trusted_bytes_are_identical():
     packaged = files('arena_lakehouse').joinpath('resources/worldcup_2026.json').read_bytes()
     offline = (Path(__file__).parent / 'fixtures/worldcup-2026-pinned.json').read_bytes()
     assert packaged == offline and hashlib.sha256(packaged).hexdigest() == WORLD_CUP_SHA256
+
+
+def test_failed_gold_directory_setup_removes_only_the_new_build(staging, tmp_path, monkeypatch):
+    destination = tmp_path / "research"
+    sibling = tmp_path / "research.tmp-preserved"
+    sibling.mkdir()
+    marker = sibling / "receipt"
+    marker.write_text("keep", encoding="utf-8")
+    before = (staging / "manifest.json").read_bytes()
+    mkdir = Path.mkdir
+
+    def fail_gold(path, *args, **kwargs):
+        if path.name == "gold" and path.parent.name.startswith("research.tmp-"):
+            raise OSError("fixture directory error")
+        return mkdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "mkdir", fail_gold)
+        with pytest.raises(OSError, match="fixture directory error"):
+            publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert not destination.exists()
+    assert list(tmp_path.glob("research.tmp-*")) == [sibling]
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert (staging / "manifest.json").read_bytes() == before
+    result = publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert (destination / "manifest.json").is_file() and result["matches"] > 0
