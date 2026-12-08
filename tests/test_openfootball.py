@@ -433,3 +433,20 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+def test_openfootball_alias_keys_follow_the_same_normalization_as_payload_names():
+    review_key = ' Cafe\u0301 Club '
+    source = replace(SOURCE, team_aliases={review_key: 'Reviewed Club'})
+    payload = body(dict(MATCH, team1='Café Club'))
+    parsed = parse_payload(payload, source, NOW)
+    expected = parse_payload(payload, replace(SOURCE, team_aliases={'Café Club': 'Reviewed Club'}), NOW)
+    assert parsed.rows[0]['team_a'] == 'Café Club'
+    assert parsed.rows[0]['team_a_id'] == expected.rows[0]['team_a_id']
+    assert parsed.rows[0]['match_id'] == expected.rows[0]['match_id']
+    assert source.to_wire()['team_aliases'] == {review_key: 'Reviewed Club'}
+
+
+def test_openfootball_alias_catalog_rejects_equivalent_keys():
+    with pytest.raises(ValueError, match='Duplicate normalized team alias'):
+        replace(SOURCE, team_aliases={'Café Club': 'One Club', 'Cafe\u0301 Club': 'Another Club'})

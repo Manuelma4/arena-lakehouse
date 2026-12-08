@@ -103,12 +103,21 @@ class Source:
             raise ValueError("World Cup source must use the reviewed pinned 2026 JSON edition")
         if self.repository == "football.json" and self.team_type != "club":
             raise ValueError("Club repository cannot declare national teams")
-        if self.team_aliases is not None:
-            if not isinstance(self.team_aliases, dict):
-                raise ValueError("team_aliases must contain reviewed name mappings")
-            for original, canonical in self.team_aliases.items():
-                _name(original, "alias")
-                _name(canonical, "canonical alias")
+        self.normalized_aliases()
+
+    def normalized_aliases(self):
+        """Normalize the lookup while retaining the original catalogue wire values."""
+        if self.team_aliases is None:
+            return {}
+        if not isinstance(self.team_aliases, dict):
+            raise ValueError("team_aliases must contain reviewed name mappings")
+        aliases = {}
+        for original, canonical in self.team_aliases.items():
+            name = _name(original, "alias")
+            if name in aliases:
+                raise ValueError("Duplicate normalized team alias")
+            aliases[name] = _name(canonical, "canonical alias")
+        return aliases
 
     @property
     def url(self):
@@ -208,6 +217,7 @@ def parse_payload(body: bytes, source: Source, observed_at: datetime, *, staging
             raise ValueError("matches must be an array of at most 10000 rows")
     except (UnicodeError, ValueError, RecursionError) as error:
         return ParseResult([], [dict(index=None, reason=str(error), raw=None)], 0)
+    aliases = source.normalized_aliases()
     candidates, quarantine = {}, []
     for index, raw in enumerate(matches):
         try:
@@ -224,9 +234,8 @@ def parse_payload(body: bytes, source: Source, observed_at: datetime, *, staging
             local_time, offset, start, precision = _kickoff(raw.get("time"), source_date,
                 allow_offset=staging_version == STAGING_VERSION_V2 and source.repository == "worldcup.json")
             sf, sa, details = _score(raw.get("score"))
-            aliases = source.team_aliases or {}
-            a_identity = _name(aliases.get(a, a), "canonical team1")
-            b_identity = _name(aliases.get(b, b), "canonical team2")
+            a_identity = aliases.get(a, a)
+            b_identity = aliases.get(b, b)
             if a_identity == b_identity:
                 raise ValueError("Reviewed aliases resolve both opponents to one team")
             team_a_id = "openfootball:team:" + _hash([source.team_namespace, a_identity])[:24]

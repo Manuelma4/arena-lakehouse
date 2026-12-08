@@ -73,7 +73,9 @@ keys and unsupported score shapes produce explicit quarantine evidence.
 ## Identity, corrections and state
 
 Team identity hashes a configured namespace plus the exact normalized name or
-reviewed alias. Country namespaces are independent of season, preserving a team
+reviewed alias. Alias keys use the same trimming and Unicode NFC normalization
+as source names. Equivalent alias keys are rejected. Country namespaces are
+independent of season, preserving a team
 across seasons while separating identical names in different countries.
 Libertadores has its own namespace; cross-provider/tournament reconciliation is
 not implied. Unreviewed name changes can produce distinct derived identities;
