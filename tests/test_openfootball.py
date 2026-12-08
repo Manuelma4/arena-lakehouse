@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -433,3 +434,49 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+@pytest.mark.parametrize('version', [STAGING_VERSION, STAGING_VERSION_V2])
+def test_empty_sqlite_file_can_bootstrap_staging(tmp_path, version):
+    collector = OpenFootballCollector(tmp_path, staging_version=version)
+    with closing(sqlite3.connect(collector.state_path)) as connection, connection:
+        connection.execute('VACUUM')
+    empty = collector.state_path.read_bytes()
+    payload = body(MATCH)
+
+    assert collector.ingest_bytes(SOURCE, payload, observed_at=NOW, dry_run=True).changed == 1
+    assert collector.state_path.read_bytes() == empty
+    assert collector.ingest_bytes(SOURCE, payload, observed_at=NOW).changed == 1
+    replay = collector.ingest_bytes(SOURCE, payload, observed_at=NOW + timedelta(minutes=1))
+    assert replay.unchanged == 1 and replay.changed == 0
+    assert collector.export(tmp_path / 'export')['staging_version'] == version
+
+
+def test_empty_sqlite_file_has_no_exportable_state(tmp_path):
+    collector = OpenFootballCollector(tmp_path)
+    collector.state_path.touch()
+    with pytest.raises(ValueError, match='No staging state exists'):
+        collector.export(tmp_path / 'empty-export')
+    assert not (tmp_path / 'empty-export').exists()
+
+
+def test_failed_staging_version_write_leaves_the_schema_uninitialized(tmp_path, monkeypatch):
+    collector = OpenFootballCollector(tmp_path, staging_version=STAGING_VERSION_V2)
+    connect = sqlite3.connect
+
+    class FailedVersionWrite(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            if sql.startswith('INSERT INTO metadata'):
+                raise sqlite3.OperationalError('simulated version write failure')
+            return super().execute(sql, parameters)
+
+    def connect_with_failure(*args, **kwargs):
+        return connect(*args, factory=FailedVersionWrite, **kwargs)
+
+    with monkeypatch.context() as injection:
+        injection.setattr(sqlite3, 'connect', connect_with_failure)
+        with pytest.raises(sqlite3.OperationalError, match='simulated version write failure'):
+            collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW)
+    with closing(connect(collector.state_path)) as connection:
+        assert connection.execute('SELECT name FROM sqlite_master').fetchall() == []
+    assert collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW).changed == 1

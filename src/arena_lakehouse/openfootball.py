@@ -312,40 +312,45 @@ class OpenFootballCollector:
         self.sleep, self.monotonic, self.last_request = sleep, monotonic, None
 
     def _check_version(self, connection):
+        """Check an initialized workspace, or return false for an empty database."""
         has_metadata = connection.execute("SELECT name FROM sqlite_master WHERE name='metadata'").fetchone()
+        if not has_metadata and connection.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
+            return False
         row = connection.execute("SELECT value FROM metadata WHERE key='staging_version'").fetchone() \
             if has_metadata else None
         stored = row[0] if row else STAGING_VERSION
         if stored != self.staging_version:
             raise AcquisitionError("Workspace staging version differs; create a separate workspace, never migrate implicitly")
+        return True
 
     def _connect(self):
         self.workspace.mkdir(parents=True, exist_ok=True)
-        existing = self.state_path.exists()
         connection = sqlite3.connect(self.state_path, timeout=5)
-        if existing:
-            try:
-                self._check_version(connection)
-            except Exception:
-                connection.close()
-                raise
-        connection.executescript("""
-            CREATE TABLE IF NOT EXISTS sources(source_id TEXT PRIMARY KEY, fingerprint TEXT, source_json TEXT);
-            CREATE TABLE IF NOT EXISTS cache(source_id TEXT PRIMARY KEY, sha256 TEXT, etag TEXT,
-                last_modified TEXT, archive_path TEXT);
-            CREATE TABLE IF NOT EXISTS current(match_id TEXT PRIMARY KEY, source_id TEXT,
-                business_hash TEXT, revision INTEGER, row_json TEXT);
-            CREATE TABLE IF NOT EXISTS history(event_id TEXT PRIMARY KEY, source_id TEXT,
-                match_id TEXT, revision INTEGER, observed_at TEXT, row_json TEXT);
-            CREATE TABLE IF NOT EXISTS quarantine(source_id TEXT, sha256 TEXT, row_index INTEGER,
-                reason TEXT, observed_at TEXT, raw_json TEXT, UNIQUE(source_id,sha256,row_index,reason));
-            CREATE TABLE IF NOT EXISTS polls(poll_id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
-                status TEXT, sha256 TEXT, changed INTEGER, quarantined INTEGER);
-        """)
-        if not existing:
-            connection.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)")
-            connection.execute("INSERT INTO metadata VALUES ('staging_version',?)", [self.staging_version])
-            connection.commit()
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                initialized = self._check_version(connection)
+                for statement in (
+                    """CREATE TABLE IF NOT EXISTS sources(
+                        source_id TEXT PRIMARY KEY, fingerprint TEXT, source_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS cache(source_id TEXT PRIMARY KEY, sha256 TEXT, etag TEXT,
+                        last_modified TEXT, archive_path TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS current(match_id TEXT PRIMARY KEY, source_id TEXT,
+                        business_hash TEXT, revision INTEGER, row_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS history(event_id TEXT PRIMARY KEY, source_id TEXT,
+                        match_id TEXT, revision INTEGER, observed_at TEXT, row_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS quarantine(source_id TEXT, sha256 TEXT, row_index INTEGER,
+                        reason TEXT, observed_at TEXT, raw_json TEXT, UNIQUE(source_id,sha256,row_index,reason))""",
+                    """CREATE TABLE IF NOT EXISTS polls(poll_id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
+                        status TEXT, sha256 TEXT, changed INTEGER, quarantined INTEGER)""",
+                ):
+                    connection.execute(statement)
+                if not initialized:
+                    connection.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)")
+                    connection.execute("INSERT INTO metadata VALUES ('staging_version',?)", [self.staging_version])
+        except BaseException:
+            connection.close()
+            raise
         return connection
 
     def _read_cache(self, source):
@@ -354,7 +359,8 @@ class OpenFootballCollector:
         if not self.state_path.exists():
             return None
         with closing(sqlite3.connect(self.state_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            self._check_version(connection)
+            if not self._check_version(connection):
+                return None
             previous = connection.execute("SELECT fingerprint FROM sources WHERE source_id=?", [source.source_id]).fetchone()
             if previous and previous[0] != source.fingerprint:
                 raise AcquisitionError("Source catalogue changed; use a reviewed new source ID/workspace")
@@ -536,8 +542,9 @@ class OpenFootballCollector:
         if output.exists():
             raise ValueError("Staging export destination already exists")
         with closing(sqlite3.connect(self.state_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            self._check_version(connection)
             connection.execute("BEGIN")
+            if not self._check_version(connection):
+                raise ValueError("No staging state exists")
             current = [json.loads(row[0]) for row in connection.execute("SELECT row_json FROM current ORDER BY match_id")]
             history = [json.loads(row[0]) for row in connection.execute(
                 "SELECT row_json FROM history ORDER BY match_id,revision")]
