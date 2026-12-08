@@ -48,7 +48,8 @@ Account access to every selected code must still be verified. Cross-provider
 identity mapping and additional Latin American provider coverage remain future work.
 
 Six selected competition endpoints require six requests per complete cycle before
-retries. The configuration refuses a cadence that would necessarily exceed the
+retries. A custom request budget must cover at least one request per selected
+competition. The configuration refuses a cadence that would necessarily exceed the
 conservative football budget; six codes at 30 seconds is rejected, while the
 60-second example is accepted. Transient retries may still exhaust the rolling
 quota, producing explicit `quota_limited` status rather than uncontrolled requests.

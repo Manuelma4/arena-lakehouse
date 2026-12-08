@@ -102,6 +102,8 @@ class LiveConfig:
                            for code in self.competitions)):
                 raise ValueError("competitions must be a unique tuple of 1..10 football competition codes")
             per_poll = len(self.competitions)
+            if self.request_limit is not None and per_poll > self.request_limit:
+                raise ValueError(f"Configured request budget is too small: one poll requires {per_poll} requests")
             # Reject an intrinsically unsafe steady-state cadence before any
             # writes. Retries still use the durable quota and may defer a poll.
             if per_poll * ((60 + self.interval - 1) // self.interval) > PROVIDERS[self.provider]["limit"]:

@@ -463,3 +463,12 @@ def test_foreground_forever_has_bounded_cadence_and_clean_interrupt_status(tmp_p
     assert status["status"] == "degraded" and status["last_error_code"] == "worker_interrupted"
     assert status["poll_counts"]["interrupted"] == 1
     assert status["last_success_at"] == "2026-10-06T12:00:00.000000Z"
+
+
+def test_multi_competition_poll_must_fit_the_custom_request_budget():
+    with pytest.raises(ValueError, match="one poll requires 2 requests"):
+        LiveConfig("football-data", competitions=("PL", "PD"), request_limit=1)
+
+    config = LiveConfig("football-data", competitions=("PL", "PD"), request_limit=2)
+    assert config.source_scope["competition_codes"] == ["PL", "PD"]
+    assert LiveConfig("football-data", request_limit=1).source_scope["competition_codes"] == ["PL"]
