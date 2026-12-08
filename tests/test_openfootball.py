@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -433,3 +434,103 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+@pytest.mark.parametrize('version', [STAGING_VERSION, STAGING_VERSION_V2])
+def test_empty_sqlite_file_can_bootstrap_staging(tmp_path, version):
+    collector = OpenFootballCollector(tmp_path, staging_version=version)
+    with closing(sqlite3.connect(collector.state_path)) as connection, connection:
+        connection.execute('VACUUM')
+    empty = collector.state_path.read_bytes()
+    payload = body(MATCH)
+
+    assert collector.ingest_bytes(SOURCE, payload, observed_at=NOW, dry_run=True).changed == 1
+    assert collector.state_path.read_bytes() == empty
+    assert collector.ingest_bytes(SOURCE, payload, observed_at=NOW).changed == 1
+    replay = collector.ingest_bytes(SOURCE, payload, observed_at=NOW + timedelta(minutes=1))
+    assert replay.unchanged == 1 and replay.changed == 0
+    assert collector.export(tmp_path / 'export')['staging_version'] == version
+
+
+def test_empty_sqlite_file_has_no_exportable_state(tmp_path):
+    collector = OpenFootballCollector(tmp_path)
+    collector.state_path.touch()
+    with pytest.raises(ValueError, match='No staging state exists'):
+        collector.export(tmp_path / 'empty-export')
+    assert not (tmp_path / 'empty-export').exists()
+
+
+def test_failed_staging_version_write_leaves_the_schema_uninitialized(tmp_path, monkeypatch):
+    collector = OpenFootballCollector(tmp_path, staging_version=STAGING_VERSION_V2)
+    connect = sqlite3.connect
+
+    class FailedVersionWrite(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            if sql.startswith('INSERT INTO metadata'):
+                raise sqlite3.OperationalError('simulated version write failure')
+            return super().execute(sql, parameters)
+
+    def connect_with_failure(*args, **kwargs):
+        return connect(*args, factory=FailedVersionWrite, **kwargs)
+
+    with monkeypatch.context() as injection:
+        injection.setattr(sqlite3, 'connect', connect_with_failure)
+        with pytest.raises(sqlite3.OperationalError, match='simulated version write failure'):
+            collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW)
+    with closing(connect(collector.state_path)) as connection:
+        assert connection.execute('SELECT name FROM sqlite_master').fetchall() == []
+    assert collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW).changed == 1
+
+
+def test_staging_connection_is_closed_when_schema_initialization_fails(tmp_path, monkeypatch):
+    actual_connect = sqlite3.connect
+    opened = []
+
+    def refuse_table_creation(*args, **kwargs):
+        connection = actual_connect(*args, **kwargs)
+        opened.append(connection)
+        connection.set_authorizer(
+            lambda operation, *_: sqlite3.SQLITE_DENY if operation == sqlite3.SQLITE_CREATE_TABLE else sqlite3.SQLITE_OK
+        )
+        return connection
+
+    collector = OpenFootballCollector(tmp_path)
+    monkeypatch.setattr(sqlite3, "connect", refuse_table_creation)
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            collector._connect()
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            opened[0].execute("SELECT 1")
+    finally:
+        for connection in opened:
+            connection.close()
+
+
+@pytest.mark.parametrize("version", [STAGING_VERSION, STAGING_VERSION_V2])
+def test_failed_staging_export_removes_only_its_incomplete_directory(tmp_path, monkeypatch, version):
+    collector = OpenFootballCollector(tmp_path / "staging", staging_version=version)
+    collector.workspace.mkdir()
+    collector.state_path.touch()
+    collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW)
+    before = collector.state_path.read_bytes()
+    destination = tmp_path / "exports" / "example"
+    unrelated = destination.with_name("example.tmp-preserved")
+    unrelated.mkdir(parents=True)
+    (unrelated / "receipt").write_text("another export", encoding="utf-8")
+
+    def fail_write(_table, target, **_kwargs):
+        target.write_bytes(b"partial Parquet")
+        raise OSError("fixture disk error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pq, "write_table", fail_write)
+        with pytest.raises(OSError, match="fixture disk error"):
+            collector.export(destination)
+    assert list(destination.parent.iterdir()) == [unrelated]
+    assert (unrelated / "receipt").read_text(encoding="utf-8") == "another export"
+    assert collector.state_path.read_bytes() == before
+
+    manifest = collector.export(destination)
+    assert manifest["matches"] == 1 and manifest["staging_version"] == version
+    assert (destination / "manifest.json").is_file()

@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 import pyarrow as pa
@@ -312,40 +313,45 @@ class OpenFootballCollector:
         self.sleep, self.monotonic, self.last_request = sleep, monotonic, None
 
     def _check_version(self, connection):
+        """Check an initialized workspace, or return false for an empty database."""
         has_metadata = connection.execute("SELECT name FROM sqlite_master WHERE name='metadata'").fetchone()
+        if not has_metadata and connection.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
+            return False
         row = connection.execute("SELECT value FROM metadata WHERE key='staging_version'").fetchone() \
             if has_metadata else None
         stored = row[0] if row else STAGING_VERSION
         if stored != self.staging_version:
             raise AcquisitionError("Workspace staging version differs; create a separate workspace, never migrate implicitly")
+        return True
 
     def _connect(self):
         self.workspace.mkdir(parents=True, exist_ok=True)
-        existing = self.state_path.exists()
         connection = sqlite3.connect(self.state_path, timeout=5)
-        if existing:
-            try:
-                self._check_version(connection)
-            except Exception:
-                connection.close()
-                raise
-        connection.executescript("""
-            CREATE TABLE IF NOT EXISTS sources(source_id TEXT PRIMARY KEY, fingerprint TEXT, source_json TEXT);
-            CREATE TABLE IF NOT EXISTS cache(source_id TEXT PRIMARY KEY, sha256 TEXT, etag TEXT,
-                last_modified TEXT, archive_path TEXT);
-            CREATE TABLE IF NOT EXISTS current(match_id TEXT PRIMARY KEY, source_id TEXT,
-                business_hash TEXT, revision INTEGER, row_json TEXT);
-            CREATE TABLE IF NOT EXISTS history(event_id TEXT PRIMARY KEY, source_id TEXT,
-                match_id TEXT, revision INTEGER, observed_at TEXT, row_json TEXT);
-            CREATE TABLE IF NOT EXISTS quarantine(source_id TEXT, sha256 TEXT, row_index INTEGER,
-                reason TEXT, observed_at TEXT, raw_json TEXT, UNIQUE(source_id,sha256,row_index,reason));
-            CREATE TABLE IF NOT EXISTS polls(poll_id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
-                status TEXT, sha256 TEXT, changed INTEGER, quarantined INTEGER);
-        """)
-        if not existing:
-            connection.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)")
-            connection.execute("INSERT INTO metadata VALUES ('staging_version',?)", [self.staging_version])
-            connection.commit()
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                initialized = self._check_version(connection)
+                for statement in (
+                    """CREATE TABLE IF NOT EXISTS sources(
+                        source_id TEXT PRIMARY KEY, fingerprint TEXT, source_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS cache(source_id TEXT PRIMARY KEY, sha256 TEXT, etag TEXT,
+                        last_modified TEXT, archive_path TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS current(match_id TEXT PRIMARY KEY, source_id TEXT,
+                        business_hash TEXT, revision INTEGER, row_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS history(event_id TEXT PRIMARY KEY, source_id TEXT,
+                        match_id TEXT, revision INTEGER, observed_at TEXT, row_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS quarantine(source_id TEXT, sha256 TEXT, row_index INTEGER,
+                        reason TEXT, observed_at TEXT, raw_json TEXT, UNIQUE(source_id,sha256,row_index,reason))""",
+                    """CREATE TABLE IF NOT EXISTS polls(poll_id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
+                        status TEXT, sha256 TEXT, changed INTEGER, quarantined INTEGER)""",
+                ):
+                    connection.execute(statement)
+                if not initialized:
+                    connection.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)")
+                    connection.execute("INSERT INTO metadata VALUES ('staging_version',?)", [self.staging_version])
+        except BaseException:
+            connection.close()
+            raise
         return connection
 
     def _read_cache(self, source):
@@ -354,7 +360,8 @@ class OpenFootballCollector:
         if not self.state_path.exists():
             return None
         with closing(sqlite3.connect(self.state_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            self._check_version(connection)
+            if not self._check_version(connection):
+                return None
             previous = connection.execute("SELECT fingerprint FROM sources WHERE source_id=?", [source.source_id]).fetchone()
             if previous and previous[0] != source.fingerprint:
                 raise AcquisitionError("Source catalogue changed; use a reviewed new source ID/workspace")
@@ -536,8 +543,9 @@ class OpenFootballCollector:
         if output.exists():
             raise ValueError("Staging export destination already exists")
         with closing(sqlite3.connect(self.state_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            self._check_version(connection)
             connection.execute("BEGIN")
+            if not self._check_version(connection):
+                raise ValueError("No staging state exists")
             current = [json.loads(row[0]) for row in connection.execute("SELECT row_json FROM current ORDER BY match_id")]
             history = [json.loads(row[0]) for row in connection.execute(
                 "SELECT row_json FROM history ORDER BY match_id,revision")]
@@ -548,24 +556,25 @@ class OpenFootballCollector:
                 return [dict(zip(columns, row)) for row in cursor]
             quarantine, polls = records("quarantine"), records("polls")
         output.parent.mkdir(parents=True, exist_ok=True)
-        temporary = output.with_name(output.name + ".tmp-" + uuid.uuid4().hex)
-        temporary.mkdir()
-        for name, rows in (("matches", current), ("history", history), ("sources", sources),
-                           ("quarantine", quarantine), ("polls", polls)):
-            (temporary / f"{name}.json").write_text(_json(rows) + "\n", encoding="utf-8")
-        schema = parquet_schema(self.staging_version)
-        for name, rows in (("matches", current), ("history", history)):
-            pq.write_table(pa.Table.from_pylist(rows, schema=schema), temporary / f"{name}.parquet", compression="zstd")
-        files = {path.name: _hash(path.read_bytes()) for path in sorted(temporary.iterdir())}
-        manifest = dict(staging_version=self.staging_version, data_kind="open_data", provider="openfootball",
-            license="CC0-1.0", license_url=LICENSE_URL, canonical_compatible=False,
-            generated_at=_utc(datetime.now(timezone.utc)), matches=len(current), revisions=len(history),
-            quarantine_rows=len(quarantine), sources=len(sources), files=files,
-            precision_note="Source dates/local wall times have no inferred UTC kickoff or completion instant"
-            if self.staging_version == STAGING_VERSION else
-            "UTC kickoff is derived only from an explicit source numeric offset; completion remains unknown")
-        (temporary / "manifest.json").write_text(_json(manifest) + "\n", encoding="utf-8")
-        os.replace(temporary, output)
+        with TemporaryDirectory(dir=output.parent, prefix=output.name + ".tmp-") as directory:
+            temporary = Path(directory) / "package"
+            temporary.mkdir()
+            for name, rows in (("matches", current), ("history", history), ("sources", sources),
+                               ("quarantine", quarantine), ("polls", polls)):
+                (temporary / f"{name}.json").write_text(_json(rows) + "\n", encoding="utf-8")
+            schema = parquet_schema(self.staging_version)
+            for name, rows in (("matches", current), ("history", history)):
+                pq.write_table(pa.Table.from_pylist(rows, schema=schema), temporary / f"{name}.parquet", compression="zstd")
+            files = {path.name: _hash(path.read_bytes()) for path in sorted(temporary.iterdir())}
+            manifest = dict(staging_version=self.staging_version, data_kind="open_data", provider="openfootball",
+                license="CC0-1.0", license_url=LICENSE_URL, canonical_compatible=False,
+                generated_at=_utc(datetime.now(timezone.utc)), matches=len(current), revisions=len(history),
+                quarantine_rows=len(quarantine), sources=len(sources), files=files,
+                precision_note="Source dates/local wall times have no inferred UTC kickoff or completion instant"
+                if self.staging_version == STAGING_VERSION else
+                "UTC kickoff is derived only from an explicit source numeric offset; completion remains unknown")
+            (temporary / "manifest.json").write_text(_json(manifest) + "\n", encoding="utf-8")
+            os.replace(temporary, output)
         return manifest
 
 
