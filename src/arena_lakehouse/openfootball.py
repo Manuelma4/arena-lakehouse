@@ -56,6 +56,13 @@ def _object(pairs):
     return result
 
 
+def _finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite JSON number")
+    return value
+
+
 def _utc(value):
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("Collection time must be a timezone-aware datetime")
@@ -200,7 +207,7 @@ def parse_payload(body: bytes, source: Source, observed_at: datetime, *, staging
     checksum = _hash(body)
     try:
         payload = json.loads(body.decode("utf-8-sig"), object_pairs_hook=_object,
-                             parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+                             parse_float=_finite_float, parse_constant=_finite_float)
         if not isinstance(payload, dict) or payload.get("name") != source.name:
             raise ValueError("Unexpected competition name or top-level schema")
         matches = payload.get("matches")

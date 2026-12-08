@@ -433,3 +433,16 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+@pytest.mark.parametrize('value', [b'1e309', b'-1e309'])
+def test_openfootball_quarantines_decimal_overflow_without_losing_the_source(tmp_path, value):
+    collector = OpenFootballCollector(tmp_path)
+    payload = body(dict(MATCH, score={'ft': [123456, 0]})).replace(b'123456', value)
+    report = collector.ingest_bytes(SOURCE, payload, observed_at=NOW)
+    assert report.accepted == 0 and report.quarantined == 1
+    assert (tmp_path / report.archive_path).read_bytes() == payload
+    exported = tmp_path / 'export'
+    assert collector.export(exported)['quarantine_rows'] == 1
+    [entry] = json.loads((exported / 'quarantine.json').read_text(encoding='utf-8'))
+    assert entry['reason'] == 'Non-finite JSON number' and entry['raw_json'] == 'null'
