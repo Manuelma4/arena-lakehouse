@@ -41,7 +41,10 @@ def request_json(client, url, headers, params, attempts=3):
             time.sleep(delay)
             continue
         response.raise_for_status()
-        return response.json()
+        try:
+            return response.json()
+        except ValueError:
+            raise ProviderError("Provider returned invalid JSON") from None
     raise ProviderError("Provider request failed")
 
 
@@ -51,8 +54,10 @@ def normalize_football(raw: dict, observed_at: datetime) -> dict | None:
                 "SUSPENDED": "postponed", "CANCELLED": "cancelled", "AWARDED": "finished"}
     if raw.get("status") not in statuses or not raw.get("homeTeam", {}).get("id") or not raw.get("awayTeam", {}).get("id"):
         return None
-    score = raw.get("score", {}).get("fullTime", {})
+    score = (raw.get("score") or {}).get("fullTime") or {}
     status = statuses[raw["status"]]
+    if status == "finished" and (score.get("home") is None or score.get("away") is None):
+        return None
     # No historical availability is fabricated: results become known at collection time.
     return dict(match_id=f"football-data:{raw['id']}", provider="football-data", sport="football",
                 competition=raw["competition"]["name"], team_a_id=f"football-data:{raw['homeTeam']['id']}",
@@ -116,10 +121,17 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
     token = os.environ.get("FOOTBALL_DATA_TOKEN" if provider == "football-data" else "PANDASCORE_TOKEN")
     if not token:
         raise ProviderError(f"Set {'FOOTBALL_DATA_TOKEN' if provider == 'football-data' else 'PANDASCORE_TOKEN'} in .env")
+    clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def now():
+        value = clock()
+        if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Collection requires an aware clock")
+        return value
+
+    requested_at = now()
     owns_client = client is None
     client = client or httpx.Client(follow_redirects=False)
-    now = clock or (lambda: datetime.now(timezone.utc))
-    requested_at = now()
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     pending = dict(state)
     rows, unsupported, raw_archives = [], 0, []
