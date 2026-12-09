@@ -70,10 +70,24 @@ Scores must be two nonnegative integers no greater than 50, with booleans reject
 Missing rounds/names, invalid dates/clocks, ambiguous identities, duplicate JSON
 keys and unsupported score shapes produce explicit quarantine evidence.
 
+## Resume a collector workspace
+
+A new source records normalized alias lookup when it can change a team ID.
+If an earlier workspace already contains that source without the matching
+policy marker, collection stops before fetching or archiving a body. Existing
+workspaces whose effective lookup is identical can resume. A second check in
+the write transaction protects the SQLite history if the source appeared after
+preflight. An archived body can remain unreferenced after a failed transaction.
+Inspect and export the old workspace separately, then choose a reviewed migration
+or a fresh workspace for the new collection. Use one collector version at a time
+per workspace. Public staging and research exports retain their existing formats.
+
 ## Identity, corrections and state
 
 Team identity hashes a configured namespace plus the exact normalized name or
-reviewed alias. Country namespaces are independent of season, preserving a team
+reviewed alias. Alias keys use the same trimming and Unicode NFC normalization
+as source names. Equivalent alias keys are rejected. Country namespaces are
+independent of season, preserving a team
 across seasons while separating identical names in different countries.
 Libertadores has its own namespace; cross-provider/tournament reconciliation is
 not implied. Unreviewed name changes can produce distinct derived identities;
