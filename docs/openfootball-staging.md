@@ -98,6 +98,10 @@ use one worker and let SQLite reject/retry a busy writer separately.
 Requests use a fixed repository, no token, no redirects, a 20-second timeout,
 1-second minimum interval per collector, and at most three attempts by default
 (configurable 1–5). Only network outages, 429 and 5xx retry; waits cap at 10 seconds.
+A supplied collection time must be a timezone-aware `datetime`. The collector
+validates it before fetching. Without an override, it timestamps the observation
+when the response is available.
+
 ETag conditional requests are preferred, with Last-Modified fallback. A 304
 requires a verified cached archive and emits only a poll audit; a repeated 200
 body still emits no duplicate revisions. Dry runs do not update validators.

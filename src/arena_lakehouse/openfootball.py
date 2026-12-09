@@ -404,6 +404,8 @@ class OpenFootballCollector:
 
     def collect(self, source: Source, *, observed_at=None, dry_run=False) -> CollectionReport:
         """Fetch a fixed-repository source. dry_run performs validation without writes."""
+        if observed_at is not None:
+            _utc(observed_at)
         started = self.monotonic()
         cache = self._read_cache(source)
         headers = {"User-Agent": "Arena-Lakehouse-OpenFootball/0.1", "Accept": "application/json"}
@@ -418,7 +420,8 @@ class OpenFootballCollector:
         finally:
             if owns_client:
                 client.close()
-        observed_at = observed_at or datetime.now(timezone.utc)
+        if observed_at is None:
+            observed_at = datetime.now(timezone.utc)
         if status == 304:
             if not cache:
                 raise AcquisitionError("304 has no previously archived source")

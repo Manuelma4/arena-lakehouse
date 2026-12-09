@@ -433,3 +433,20 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+@pytest.mark.parametrize("observed_at", [NOW.replace(tzinfo=None), False, "2026-10-06T12:00:00Z"])
+def test_collection_rejects_an_invalid_explicit_clock_before_fetch(tmp_path, observed_at):
+    calls = []
+
+    def reply(request):
+        calls.append(request)
+        return httpx.Response(200, content=body(MATCH))
+
+    workspace = tmp_path / "unused"
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        collector = OpenFootballCollector(workspace, client)
+        with pytest.raises(ValueError, match="timezone-aware"):
+            collector.collect(SOURCE, observed_at=observed_at)
+    assert calls == []
+    assert not workspace.exists()
