@@ -121,7 +121,15 @@ def _trusted_worldcup_rows(sources, staging_version):
     return trusted
 
 
-def _validate_row(row, sources, staging_version=STAGING_VERSION, trusted_worldcup=None):
+def _alias_maps(source):
+    literal = {key: _name(value, "alias") for key, value in (source.team_aliases or {}).items()}
+    normalized = {_name(key, "alias"): value for key, value in literal.items()}
+    if len(normalized) == len(literal) and normalized != literal:
+        return literal, normalized
+    return (literal,)
+
+
+def _validate_row(row, sources, alias_maps, staging_version=STAGING_VERSION, trusted_worldcup=None):
     v2 = staging_version == STAGING_VERSION_V2
     fields = _PARQUET_FIELDS_V2 if v2 else _PARQUET_FIELDS
     _require(isinstance(row, dict) and set(row) == set(fields), "Staging row fields differ from contract")
@@ -189,12 +197,15 @@ def _validate_row(row, sources, staging_version=STAGING_VERSION, trusted_worldcu
     _require(row["identity_basis"] == ("competition-season-source-match-number" if number is not None
                                        else "competition-season-round-ordered-teams-occurrence")
              and row["availability_basis"] == "first_collected_revision", "Unsupported identity/availability basis")
-    aliases = source.team_aliases or {}
-    for side in ("a", "b"):
-        name = row[f"team_{side}"]
+    teams = [(row[f"team_{side}"], row[f"team_{side}_id"]) for side in ("a", "b")]
+    for name, _ in teams:
         _require(name.strip() == name and 0 < len(name) <= 200, "Invalid team name")
-        expected = "openfootball:team:" + _sha([source.team_namespace, _name(aliases.get(name, name), "alias")])[:24]
-        _require(row[f"team_{side}_id"] == expected, "Team identity does not match source namespace/name mapping")
+    remaining = tuple(aliases for aliases in alias_maps[source.source_id] if all(
+        ident == "openfootball:team:" + _sha([source.team_namespace, _name(aliases.get(name, name), "alias")])[:24]
+        for name, ident in teams
+    ))
+    _require(bool(remaining), "Team identity does not match source namespace/name mapping")
+    alias_maps[source.source_id] = remaining
     _require(row["team_a_id"] != row["team_b_id"], "Match opponents share one identity")
     _integer(row["occurrence"], "occurrence", 1, 100)
     _require(row["round"].strip() == row["round"] and len(row["round"]) <= 200, "Invalid round")
@@ -303,6 +314,7 @@ def validate_staging(staging: Path) -> ValidatedStaging:
         sources[source.source_id] = source
         scopes.add(scope)
     _require(bool(sources) and bool(values["polls"]), "Research requires a source and a successful observed poll")
+    alias_maps = {ident: _alias_maps(source) for ident, source in sources.items()}
     trusted_worldcup = _trusted_worldcup_rows(sources, staging_version)
     poll_ids, observations, poll_sources, changes, times = set(), Counter(), set(), 0, []
     quarantine_polls, quarantine_counts, known_archives, last_observed = set(), Counter(), set(), {}
@@ -347,7 +359,7 @@ def validate_staging(staging: Path) -> ValidatedStaging:
     as_of = max(times)
     history, event_ids, actual_observations = defaultdict(list), set(), Counter()
     for row in values["history"]:
-        observed, content_hash = _validate_row(row, sources, staging_version, trusted_worldcup)
+        observed, content_hash = _validate_row(row, sources, alias_maps, staging_version, trusted_worldcup)
         _require(observed <= as_of and row["event_id"] not in event_ids, "Duplicate event or future observation")
         event_ids.add(row["event_id"])
         history[row["match_id"]].append((row, observed, content_hash))
@@ -363,7 +375,7 @@ def validate_staging(staging: Path) -> ValidatedStaging:
         latest[ident] = records[-1][0]
     current = {}
     for row in values["matches"]:
-        _validate_row(row, sources, staging_version, trusted_worldcup)
+        _validate_row(row, sources, alias_maps, staging_version, trusted_worldcup)
         _require(row["match_id"] not in current, "Duplicate current match ID")
         current[row["match_id"]] = row
     _require(current == latest, "Current rows differ from latest revision history")

@@ -39,6 +39,12 @@ The reviewed source catalogue ships inside the Python wheel at
 Publisher validation and the collector's default source path work without a
 repository checkout. Namespace/alias migration remains a separate reviewed task.
 
+The staging verifier accepts team IDs derived from either literal catalogue alias
+keys or keys trimmed and normalized to Unicode NFC. All current rows and
+revisions for a source must agree on one lookup. Normalization collisions allow
+only literal lookup. Research publication preserves catalogue entries and team
+IDs. This does not migrate a collector workspace to a different alias policy.
+
 ## Manifest and files
 
 Manifest fields are:

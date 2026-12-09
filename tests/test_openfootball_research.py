@@ -590,3 +590,50 @@ def test_worldcup_offline_fixture_and_packaged_trusted_bytes_are_identical():
     packaged = files('arena_lakehouse').joinpath('resources/worldcup_2026.json').read_bytes()
     offline = (Path(__file__).parent / 'fixtures/worldcup-2026-pinned.json').read_bytes()
     assert packaged == offline and hashlib.sha256(packaged).hexdigest() == WORLD_CUP_SHA256
+
+
+@pytest.mark.parametrize("mode", ["literal", "normalized", "colliding-literal", "mixed"])
+def test_research_export_keeps_source_alias_policy_and_identity(mode, tmp_path, monkeypatch):
+    from arena_lakehouse import openfootball
+
+    review_key = " Research Cafe\u0301 "
+    aliases = {review_key: "Reviewed Club"}
+    if mode == "colliding-literal":
+        aliases["Research Café"] = "Literal Club"
+    source = replace(SOURCE, team_aliases=aliases)
+    collector = OpenFootballCollector(tmp_path / "runtime")
+    raw = _body(dict(MATCH, team1="Research Café"))
+    if mode != "normalized":
+        collector.ingest_bytes(source, raw, observed_at=NOW)
+    if mode in {"normalized", "mixed"}:
+        original_parse = openfootball.parse_payload
+
+        def parse_with_trimmed_key(body, source, observed_at, **kwargs):
+            normalized = replace(source, team_aliases={"Research Café": "Reviewed Club"})
+            return original_parse(body, normalized, observed_at, **kwargs)
+
+        monkeypatch.setattr(openfootball, "parse_payload", parse_with_trimmed_key)
+        collector.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1))
+    staged = tmp_path / "staging"
+    collector.export(staged)
+    destination = tmp_path / "research"
+    if mode == "mixed":
+        assert len(_read(staged / "matches.json")) == 2
+        with pytest.raises(ResearchValidationError, match="Team identity does not match"):
+            publish_research(staged, destination, generated_at=NOW + timedelta(hours=1))
+        assert not destination.exists()
+        return
+
+    original_manifest = (staged / "manifest.json").read_bytes()
+    manifest = publish_research(staged, destination, generated_at=NOW + timedelta(hours=1))
+    assert manifest["matches"] == 1
+    assert (staged / "manifest.json").read_bytes() == original_manifest
+    assert _read(destination / "sources.json")[0]["team_aliases"] == aliases
+    [upstream] = _read(staged / "matches.json")
+    [row] = _read(destination / "matches.json")
+    assert row == dict(upstream, edition_id=upstream["source_id"])
+    assert _read(destination / "history.json") == [row]
+    identity = {"normalized": "Reviewed Club", "colliding-literal": "Literal Club"}.get(mode, "Research Café")
+    expected = hashlib.sha256(json.dumps([source.team_namespace, identity], ensure_ascii=False,
+                                        separators=(",", ":")).encode()).hexdigest()
+    assert row["team_a_id"] == "openfootball:team:" + expected[:24]
