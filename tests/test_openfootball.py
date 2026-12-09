@@ -433,3 +433,129 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+def test_openfootball_alias_keys_follow_the_same_normalization_as_payload_names():
+    review_key = ' Cafe\u0301 Club '
+    source = replace(SOURCE, team_aliases={review_key: 'Reviewed Club'})
+    payload = body(dict(MATCH, team1='Café Club'))
+    parsed = parse_payload(payload, source, NOW)
+    expected = parse_payload(payload, replace(SOURCE, team_aliases={'Café Club': 'Reviewed Club'}), NOW)
+    assert parsed.rows[0]['team_a'] == 'Café Club'
+    assert parsed.rows[0]['team_a_id'] == expected.rows[0]['team_a_id']
+    assert parsed.rows[0]['match_id'] == expected.rows[0]['match_id']
+    assert source.to_wire()['team_aliases'] == {review_key: 'Reviewed Club'}
+
+
+def test_openfootball_alias_catalog_rejects_equivalent_keys():
+    source = replace(SOURCE, team_aliases={'Café Club': 'One Club', 'Cafe\u0301 Club': 'Another Club'})
+    with pytest.raises(ValueError, match='Duplicate normalized team alias'):
+        parse_payload(body(MATCH), source, NOW)
+
+
+def _legacy_alias_workspace(root, source, raw):
+    collector = OpenFootballCollector(root)
+    collector.ingest_bytes(replace(source, team_aliases=None), raw, observed_at=NOW)
+    # The former collector recorded the original catalogue but ignored a padded key.
+    with sqlite3.connect(collector.state_path) as db:
+        db.execute("UPDATE sources SET fingerprint=?, source_json=? WHERE source_id=?",
+                   (source.fingerprint, json.dumps(source.to_wire()), source.source_id))
+        db.execute("DROP TABLE metadata")  # Pre-versioned v1 workspace.
+    return collector
+
+
+def test_legacy_alias_policy_blocks_before_fetch_or_archival(tmp_path):
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Reviewed Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    legacy = _legacy_alias_workspace(tmp_path / "legacy", source, raw)
+    before = legacy.state_path.read_bytes()
+    archives = sorted(legacy.workspace.glob("raw/**/*.json"))
+    calls = []
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, content=raw)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        resumed = OpenFootballCollector(legacy.workspace, http)
+        for dry_run in (True, False):
+            with pytest.raises(AcquisitionError, match="alias lookup policy"):
+                resumed.collect(source, observed_at=NOW + timedelta(minutes=1), dry_run=dry_run)
+            with pytest.raises(AcquisitionError, match="alias lookup policy"):
+                resumed.ingest_bytes(source, raw + b"\n", observed_at=NOW + timedelta(minutes=1), dry_run=dry_run)
+    assert calls == []
+    assert legacy.state_path.read_bytes() == before
+    assert sorted(legacy.workspace.glob("raw/**/*.json")) == archives
+
+
+def test_normalized_alias_policy_resumes_after_reopen_and_304(tmp_path):
+    root = tmp_path / "fresh"
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Reviewed Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    collector = OpenFootballCollector(root)
+    first = collector.ingest_bytes(source, raw, observed_at=NOW, validators={"etag": '"one"'})
+    assert first.changed == 1
+    [first_row] = read_state(collector)
+
+    def not_modified(request):
+        assert request.headers["if-none-match"] == '"one"'
+        return httpx.Response(304)
+
+    with httpx.Client(transport=httpx.MockTransport(not_modified)) as http:
+        resumed = OpenFootballCollector(root, http)
+        second = resumed.collect(source, observed_at=NOW + timedelta(minutes=1))
+        assert second.status == "not_modified" and second.changed == 0
+        third = resumed.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=2))
+        assert third.changed == 0 and third.unchanged == 1
+    assert read_state(collector) == [first_row]
+    assert len(list(root.glob("raw/**/*.json"))) == 1
+
+
+def test_alias_policy_is_rechecked_after_preflight(tmp_path, monkeypatch):
+    import shutil
+
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Reviewed Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    previous = _legacy_alias_workspace(tmp_path / "legacy", source, raw)
+    target = tmp_path / "fresh"
+    collector = OpenFootballCollector(target)
+    preflight = collector._read_cache
+
+    def interleave(other):
+        assert preflight(other) is None
+        shutil.copytree(previous.workspace, target)
+        return None
+
+    monkeypatch.setattr(collector, "_read_cache", interleave)
+    with pytest.raises(AcquisitionError, match="alias lookup policy"):
+        collector.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1))
+    assert collector.state_path.read_bytes() == previous.state_path.read_bytes()
+    assert len(list(target.glob("raw/**/*.json"))) == 1
+
+
+def test_legacy_alias_that_keeps_the_same_identity_can_resume(tmp_path):
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Café Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    previous = _legacy_alias_workspace(tmp_path / "legacy", source, raw)
+    [first] = read_state(previous)
+    report = OpenFootballCollector(previous.workspace).ingest_bytes(
+        source, raw, observed_at=NOW + timedelta(minutes=1))
+    assert report.changed == 0 and report.unchanged == 1
+    assert read_state(previous) == [first]
+
+
+def test_failed_first_poll_does_not_leave_an_alias_policy_marker(tmp_path):
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Reviewed Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    collector = OpenFootballCollector(tmp_path / "fresh")
+    with collector._connect() as db:
+        db.execute("""CREATE TRIGGER reject_poll BEFORE INSERT ON polls BEGIN
+                      SELECT RAISE(FAIL, 'fixture poll error'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="fixture poll error"):
+        collector.ingest_bytes(source, raw, observed_at=NOW)
+    with sqlite3.connect(collector.state_path) as db:
+        assert db.execute("SELECT key FROM metadata").fetchall() == [("staging_version",)]
+        assert db.execute("SELECT source_id FROM sources").fetchall() == []
+        assert db.execute("SELECT event_id FROM history").fetchall() == []
+        db.execute("DROP TRIGGER reject_poll")
+    assert collector.ingest_bytes(source, raw, observed_at=NOW).changed == 1
+    assert collector.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1)).unchanged == 1

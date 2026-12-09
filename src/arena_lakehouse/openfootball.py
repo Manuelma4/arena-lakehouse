@@ -110,6 +110,25 @@ class Source:
                 _name(original, "alias")
                 _name(canonical, "canonical alias")
 
+    def normalized_aliases(self):
+        """Normalize the lookup while retaining the original catalogue wire values."""
+        if self.team_aliases is None:
+            return {}
+        if not isinstance(self.team_aliases, dict):
+            raise ValueError("team_aliases must contain reviewed name mappings")
+        aliases = {}
+        for original, canonical in self.team_aliases.items():
+            name = _name(original, "alias")
+            if name in aliases:
+                raise ValueError("Duplicate normalized team alias")
+            aliases[name] = _name(canonical, "canonical alias")
+        return aliases
+
+    def alias_lookup_changes_identity(self):
+        literal = self.team_aliases or {}
+        return any(_name(literal.get(name, name), "canonical alias") != target
+                   for name, target in self.normalized_aliases().items())
+
     @property
     def url(self):
         return f"https://raw.githubusercontent.com/openfootball/{self.repository}/{self.source_ref}/{self.path}"
@@ -137,6 +156,7 @@ def load_sources(path: Path) -> dict[str, Source]:
     sources, scopes = {}, set()
     for row in payload["sources"]:
         source = Source(**row)
+        source.normalized_aliases()
         if source.source_id in sources:
             raise ValueError("Duplicate source ID")
         scope = (source.competition_id, source.season)
@@ -208,6 +228,7 @@ def parse_payload(body: bytes, source: Source, observed_at: datetime, *, staging
             raise ValueError("matches must be an array of at most 10000 rows")
     except (UnicodeError, ValueError, RecursionError) as error:
         return ParseResult([], [dict(index=None, reason=str(error), raw=None)], 0)
+    aliases = source.normalized_aliases()
     candidates, quarantine = {}, []
     for index, raw in enumerate(matches):
         try:
@@ -224,9 +245,8 @@ def parse_payload(body: bytes, source: Source, observed_at: datetime, *, staging
             local_time, offset, start, precision = _kickoff(raw.get("time"), source_date,
                 allow_offset=staging_version == STAGING_VERSION_V2 and source.repository == "worldcup.json")
             sf, sa, details = _score(raw.get("score"))
-            aliases = source.team_aliases or {}
-            a_identity = _name(aliases.get(a, a), "canonical team1")
-            b_identity = _name(aliases.get(b, b), "canonical team2")
+            a_identity = aliases.get(a, a)
+            b_identity = aliases.get(b, b)
             if a_identity == b_identity:
                 raise ValueError("Reviewed aliases resolve both opponents to one team")
             team_a_id = "openfootball:team:" + _hash([source.team_namespace, a_identity])[:24]
@@ -348,16 +368,32 @@ class OpenFootballCollector:
             connection.commit()
         return connection
 
+    @staticmethod
+    def _alias_policy_key(source):
+        return f"source_alias_lookup:{source.source_id}"
+
+    def _check_source_policy(self, connection, source, changes_identity):
+        previous = connection.execute("SELECT fingerprint FROM sources WHERE source_id=?", [source.source_id]).fetchone()
+        if previous is None:
+            return
+        if previous[0] != source.fingerprint:
+            raise AcquisitionError("Source catalogue changed; use a reviewed new source ID/workspace")
+        if changes_identity:
+            has_metadata = connection.execute("SELECT name FROM sqlite_master WHERE name='metadata'").fetchone()
+            policy = connection.execute("SELECT value FROM metadata WHERE key=?", [self._alias_policy_key(source)]).fetchone() \
+                if has_metadata else None
+            if policy != ("normalized-nfc-v1",):
+                raise AcquisitionError("Existing source has no compatible alias lookup policy; use a reviewed new workspace")
+
     def _read_cache(self, source):
         if self.staging_version == STAGING_VERSION and source.repository != "football.json":
             raise ValueError("World Cup acquisition requires an explicit v2 staging workspace")
+        changes_identity = source.alias_lookup_changes_identity()
         if not self.state_path.exists():
             return None
         with closing(sqlite3.connect(self.state_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             self._check_version(connection)
-            previous = connection.execute("SELECT fingerprint FROM sources WHERE source_id=?", [source.source_id]).fetchone()
-            if previous and previous[0] != source.fingerprint:
-                raise AcquisitionError("Source catalogue changed; use a reviewed new source ID/workspace")
+            self._check_source_policy(connection, source, changes_identity)
             row = connection.execute("SELECT sha256,etag,last_modified,archive_path FROM cache WHERE source_id=?",
                                      [source.source_id]).fetchone()
         cache = dict(zip(("sha256", "etag", "last_modified", "archive_path"), row)) if row else None
@@ -476,10 +512,9 @@ class OpenFootballCollector:
             if not dry_run:
                 connection.execute("BEGIN IMMEDIATE")
             has_tables = connection.execute("SELECT name FROM sqlite_master WHERE name='sources'").fetchone()
-            existing = connection.execute("SELECT fingerprint FROM sources WHERE source_id=?", [source.source_id]).fetchone() \
-                if has_tables else None
-            if existing and existing[0] != source.fingerprint:
-                raise AcquisitionError("Source catalogue changed; use a reviewed new source ID/workspace")
+            changes_identity = source.alias_lookup_changes_identity()
+            if has_tables:
+                self._check_source_policy(connection, source, changes_identity)
             previous_time = connection.execute("SELECT MAX(observed_at) FROM polls WHERE source_id=?",
                                                [source.source_id]).fetchone()[0] if has_tables else None
             if previous_time and observed < previous_time:
@@ -487,6 +522,10 @@ class OpenFootballCollector:
             if not dry_run:
                 connection.execute("INSERT OR IGNORE INTO sources VALUES (?,?,?)",
                                    [source.source_id, source.fingerprint, _json(source.to_wire(self.staging_version))])
+                if changes_identity:
+                    connection.execute("CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT)")
+                    connection.execute("INSERT OR IGNORE INTO metadata VALUES (?,?)",
+                                       [self._alias_policy_key(source), "normalized-nfc-v1"])
             for row in parsed.rows if parsed else []:
                 business = {k: v for k, v in row.items() if k not in
                             ("observed_at", "source_sha256", "source_url", "license", "license_url")}
