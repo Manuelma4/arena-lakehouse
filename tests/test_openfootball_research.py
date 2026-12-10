@@ -303,7 +303,8 @@ def test_quarantine_rows_cannot_exceed_measured_poll_counts(staging):
     ("sha256", [], "checksum"), ("sha256", "f" * 63, "checksum"),
     ("observed_at", "2026-10-06T12:02:00", "aware UTC"),
     ("raw_json", {}, "raw JSON"), ("raw_json", '{"duplicate":1,"duplicate":2}', "JSON"),
-    ("raw_json", '{"value":NaN}', "JSON"),
+    ("raw_json", '{"value":NaN}', "JSON"), ("raw_json", '{"value":1e400}', "JSON"),
+    ("raw_json", '{"value":-1e400}', "JSON"),
 ])
 def test_quarantine_identity_and_types_are_strict_after_resealing(staging, field, value, expected):
     problems = _read(staging / "quarantine.json")
@@ -590,3 +591,20 @@ def test_worldcup_offline_fixture_and_packaged_trusted_bytes_are_identical():
     packaged = files('arena_lakehouse').joinpath('resources/worldcup_2026.json').read_bytes()
     offline = (Path(__file__).parent / 'fixtures/worldcup-2026-pinned.json').read_bytes()
     assert packaged == offline and hashlib.sha256(packaged).hexdigest() == WORLD_CUP_SHA256
+
+
+def test_invalid_parquet_reports_the_staging_table_and_leaves_no_publication(staging, tmp_path):
+    path = staging / "history.parquet"
+    original = path.read_bytes()
+    path.write_bytes(b"incomplete parquet fixture")
+    _rehash(staging)
+    destination = tmp_path / "package"
+
+    with pytest.raises(ResearchValidationError, match="Cannot read history staging Parquet"):
+        publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert not destination.exists()
+    assert path.read_bytes() == b"incomplete parquet fixture"
+
+    path.write_bytes(original)
+    _rehash(staging)
+    assert publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))["revisions"] > 0
