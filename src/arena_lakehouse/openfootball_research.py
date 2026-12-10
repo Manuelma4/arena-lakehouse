@@ -274,11 +274,15 @@ def validate_staging(staging: Path) -> ValidatedStaging:
         _integer(manifest.get(count), count, 0, bounds[count])
         _require(manifest[count] == len(values[name]), f"Manifest {count} count differs from actual rows")
     for name in ("matches", "history"):
-        parquet = pq.ParquetFile(pa.BufferReader(verified_bytes[f"{name}.parquet"]))
-        _require(parquet.metadata.num_rows == len(values[name]) and
-                 parquet.schema_arrow.equals(_schema(staging_version=staging_version)),
-                 f"{name} Parquet schema/count differs from contract")
-        _require(parquet.read().to_pylist() == values[name], f"{name} JSON/Parquet parity failed")
+        try:
+            parquet = pq.ParquetFile(pa.BufferReader(verified_bytes[f"{name}.parquet"]))
+            _require(parquet.metadata.num_rows == len(values[name]) and
+                     parquet.schema_arrow.equals(_schema(staging_version=staging_version)),
+                     f"{name} Parquet schema/count differs from contract")
+            rows = parquet.read().to_pylist()
+        except (pa.ArrowException, OSError) as error:
+            raise ResearchValidationError(f"Cannot read {name} staging Parquet") from error
+        _require(rows == values[name], f"{name} JSON/Parquet parity failed")
     catalogue = load_sources(resource_files("arena_lakehouse").joinpath("resources/openfootball_sources.json"))
     sources, scopes = {}, set()
     for raw in values["sources"]:
