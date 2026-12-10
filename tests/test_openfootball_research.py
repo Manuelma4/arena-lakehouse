@@ -590,3 +590,15 @@ def test_worldcup_offline_fixture_and_packaged_trusted_bytes_are_identical():
     packaged = files('arena_lakehouse').joinpath('resources/worldcup_2026.json').read_bytes()
     offline = (Path(__file__).parent / 'fixtures/worldcup-2026-pinned.json').read_bytes()
     assert packaged == offline and hashlib.sha256(packaged).hexdigest() == WORLD_CUP_SHA256
+
+
+@pytest.mark.parametrize("clock,error", [
+    (False, "timezone-aware"),
+    ("", "timezone-aware"),
+    (datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1))), "cannot be represented in UTC"),
+])
+def test_invalid_explicit_publication_clock_never_falls_back_to_wall_time(staging, tmp_path, clock, error):
+    destination = tmp_path / "publication"
+    with pytest.raises(ResearchValidationError, match=error):
+        publish_research(staging, destination, generated_at=clock)
+    assert not destination.exists()

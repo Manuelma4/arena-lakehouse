@@ -84,7 +84,10 @@ def _timestamp(value, label):
 def _utc(value):
     _require(isinstance(value, datetime) and value.tzinfo is not None and value.utcoffset() is not None,
              "generated_at must be timezone-aware")
-    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    try:
+        return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    except OverflowError as error:
+        raise ResearchValidationError("generated_at cannot be represented in UTC") from error
 
 
 def _integer(value, label, low=0, high=None):
@@ -428,7 +431,7 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
     staging_version = data.manifest["staging_version"]
     v2 = staging_version == STAGING_VERSION_V2
     precision_note = PRECISION_NOTE_V2 if v2 else PRECISION_NOTE
-    generated = _utc(generated_at or datetime.now(timezone.utc))
+    generated = _utc(datetime.now(timezone.utc) if generated_at is None else generated_at)
     _require(_timestamp(generated, "research generation") >= _timestamp(data.as_of, "as_of"),
              "Research publication cannot predate observed source evidence")
     destination = Path(destination)
