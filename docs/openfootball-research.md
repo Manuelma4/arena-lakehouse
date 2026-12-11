@@ -16,9 +16,10 @@ python -m arena_lakehouse.openfootball_research \
 ```
 
 The source must be an existing staging export; this command makes no HTTP
-requests. The destination must be new. Validation completes before destination
-creation. Files are prepared in a temporary sibling and published by rename;
-failure removes only the temporary files created by this publisher.
+requests. Choose a new destination outside the staging directory. Validation
+completes before destination creation. Files are prepared in a temporary
+sibling and published by rename. If publication fails, the publisher removes
+the temporary files it created.
 
 ```python
 from arena_lakehouse.openfootball_research import validate_staging, publish_research

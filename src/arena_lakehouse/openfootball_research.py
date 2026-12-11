@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import uuid
@@ -62,10 +63,21 @@ def _object(pairs):
     return result
 
 
+def _nonfinite_json(_):
+    raise ValueError("Nonfinite JSON")
+
+
+def _finite_json_float(value):
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        _nonfinite_json(value)
+    return parsed
+
+
 def _decode(body):
     try:
         return json.loads(body.decode("utf-8"), object_pairs_hook=_object,
-                          parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite JSON")))
+                          parse_constant=_nonfinite_json, parse_float=_finite_json_float)
     except (UnicodeError, ValueError, RecursionError) as error:
         raise ResearchValidationError("Invalid UTF-8/JSON payload") from error
 
@@ -84,7 +96,10 @@ def _timestamp(value, label):
 def _utc(value):
     _require(isinstance(value, datetime) and value.tzinfo is not None and value.utcoffset() is not None,
              "generated_at must be timezone-aware")
-    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    try:
+        return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    except OverflowError as error:
+        raise ResearchValidationError("generated_at cannot be represented in UTC") from error
 
 
 def _integer(value, label, low=0, high=None):
@@ -274,11 +289,15 @@ def validate_staging(staging: Path) -> ValidatedStaging:
         _integer(manifest.get(count), count, 0, bounds[count])
         _require(manifest[count] == len(values[name]), f"Manifest {count} count differs from actual rows")
     for name in ("matches", "history"):
-        parquet = pq.ParquetFile(pa.BufferReader(verified_bytes[f"{name}.parquet"]))
-        _require(parquet.metadata.num_rows == len(values[name]) and
-                 parquet.schema_arrow.equals(_schema(staging_version=staging_version)),
-                 f"{name} Parquet schema/count differs from contract")
-        _require(parquet.read().to_pylist() == values[name], f"{name} JSON/Parquet parity failed")
+        try:
+            parquet = pq.ParquetFile(pa.BufferReader(verified_bytes[f"{name}.parquet"]))
+            _require(parquet.metadata.num_rows == len(values[name]) and
+                     parquet.schema_arrow.equals(_schema(staging_version=staging_version)),
+                     f"{name} Parquet schema/count differs from contract")
+            rows = parquet.read().to_pylist()
+        except (pa.ArrowException, OSError) as error:
+            raise ResearchValidationError(f"Cannot read {name} staging Parquet") from error
+        _require(rows == values[name], f"{name} JSON/Parquet parity failed")
     catalogue = load_sources(resource_files("arena_lakehouse").joinpath("resources/openfootball_sources.json"))
     sources, scopes = {}, set()
     for raw in values["sources"]:
@@ -428,12 +447,13 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
     staging_version = data.manifest["staging_version"]
     v2 = staging_version == STAGING_VERSION_V2
     precision_note = PRECISION_NOTE_V2 if v2 else PRECISION_NOTE
-    generated = _utc(generated_at or datetime.now(timezone.utc))
+    generated = _utc(datetime.now(timezone.utc) if generated_at is None else generated_at)
     _require(_timestamp(generated, "research generation") >= _timestamp(data.as_of, "as_of"),
              "Research publication cannot predate observed source evidence")
     destination = Path(destination)
     _require(not destination.exists() and not destination.is_symlink(), "Research destination already exists")
-    _require(destination.resolve() != Path(staging).resolve(), "Research cannot overwrite staging input")
+    _require(not destination.resolve().is_relative_to(Path(staging).resolve()),
+             "Research destination must be outside staging")
     matches = [dict(row, edition_id=row["source_id"]) for row in sorted(data.matches, key=lambda row: row["match_id"])]
     history = [dict(row, edition_id=row["source_id"]) for row in
                sorted(data.history, key=lambda row: (row["match_id"], row["revision"]))]
@@ -473,8 +493,8 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".tmp-" + uuid.uuid4().hex)
     temporary.mkdir()
-    (temporary / "gold").mkdir()
     try:
+        (temporary / "gold").mkdir()
         for name, payload in payloads.items():
             (temporary / f"{name}.json").write_text(_json(payload) + "\n", encoding="utf-8")
         pq.write_table(pa.Table.from_pylist(matches, schema=_schema(True, staging_version)), temporary / "gold/matches.parquet",
@@ -498,7 +518,8 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
             # Only explicitly named files we created; no recursive delete or input mutation.
             for name in RESEARCH_FILES | {"manifest.json"}:
                 (temporary / name).unlink(missing_ok=True)
-            (temporary / "gold").rmdir()
+            if (temporary / "gold").is_dir():
+                (temporary / "gold").rmdir()
             temporary.rmdir()
 
 
