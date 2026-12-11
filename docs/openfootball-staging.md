@@ -79,6 +79,10 @@ Libertadores has its own namespace; cross-provider/tournament reconciliation is
 not implied. Unreviewed name changes can produce distinct derived identities;
 alias/namespace changes require an explicit migration or a new reviewed workspace.
 
+Before changing alias lookup in a retained workspace, review the
+[alias migration preflight](openfootball-alias-migration-preflight.md).
+
+
 Match identity hashes competition, season, round, ordered team IDs and occurrence.
 Date and score are excluded, so schedule/score corrections retain the match ID.
 Identical duplicates collapse. Conflicting rows sharing a match identity are all
