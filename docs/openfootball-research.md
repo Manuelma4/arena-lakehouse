@@ -16,9 +16,10 @@ python -m arena_lakehouse.openfootball_research \
 ```
 
 The source must be an existing staging export; this command makes no HTTP
-requests. The destination must be new. Validation completes before destination
-creation. Files are prepared in a temporary sibling and published by rename;
-failure removes only the temporary files created by this publisher.
+requests. Choose a new destination outside the staging directory. Validation
+completes before destination creation. Files are prepared in a temporary
+sibling and published by rename. If publication fails, the publisher removes
+the temporary files it created. The staging byte limit includes the manifest.
 
 ```python
 from arena_lakehouse.openfootball_research import validate_staging, publish_research
@@ -38,6 +39,12 @@ The reviewed source catalogue ships inside the Python wheel at
 `config/openfootball_sources.json`; an offline regression checks their bytes.
 Publisher validation and the collector's default source path work without a
 repository checkout. Namespace/alias migration remains a separate reviewed task.
+
+## Verify the Arena Copilot handoff
+
+The [synthetic replay](openfootball-copilot-replay.md) publishes a small
+research package, opens it in Arena Copilot and verifies that exporting the
+site asset preserves both inputs.
 
 ## Manifest and files
 

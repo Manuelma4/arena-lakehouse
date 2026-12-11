@@ -139,6 +139,40 @@ def test_output_is_immutable_and_failed_validation_creates_no_destination(stagin
     assert not (tmp_path / "never-created").exists()
 
 
+def test_research_output_cannot_be_nested_under_staging(staging):
+    before = {path.name: path.read_bytes() for path in staging.iterdir()}
+    destination = staging / "exports" / "research"
+    with pytest.raises(ResearchValidationError, match="destination must be outside staging"):
+        publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert {path.name: path.read_bytes() for path in staging.iterdir()} == before
+
+
+def test_failed_research_publication_retries_with_the_same_staging(staging, tmp_path, monkeypatch):
+    destination = tmp_path / "published" / "research"
+    original = {path.name: path.read_bytes() for path in staging.iterdir()}
+    with pytest.raises(ResearchValidationError, match="timezone-aware"):
+        publish_research(staging, destination, generated_at=False)
+    assert not destination.parent.exists()
+    with pytest.raises(ResearchValidationError, match="destination must be outside staging"):
+        publish_research(staging, staging / "export" / "research", generated_at=NOW + timedelta(hours=1))
+
+    mkdir = Path.mkdir
+
+    def fail_gold(path, *args, **kwargs):
+        if path.name == "gold" and path.parent.parent == destination.parent:
+            raise OSError("fixture: gold setup failed")
+        return mkdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "mkdir", fail_gold)
+        with pytest.raises(OSError, match="gold setup failed"):
+            publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert list(destination.parent.iterdir()) == []
+    result = publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert set(result["files"]) == RESEARCH_FILES
+    assert {path.name: path.read_bytes() for path in staging.iterdir()} == original
+
+
 def test_aware_publication_clock_cannot_predate_observation(staging, tmp_path):
     with pytest.raises(ResearchValidationError, match="predate"):
         publish_research(staging, tmp_path / "old", generated_at=NOW)
@@ -271,14 +305,18 @@ def test_reviewed_alias_values_use_collector_nfc_and_strip_normalization(tmp_pat
 
 
 def test_semantic_parser_consumes_the_same_bytes_whose_hash_was_verified(staging, monkeypatch):
-    original, reads = Path.read_bytes, []
-    def read(path):
+    import io
+
+    original, reads = Path.open, []
+
+    def open_file(path, *args, **kwargs):
         if path == staging / "matches.json":
             reads.append(path)
             if len(reads) > 1:
-                return b'[{"tampered_after_hash_check":true}]'
-        return original(path)
-    monkeypatch.setattr(Path, "read_bytes", read)
+                return io.BytesIO(b'[{"tampered_after_hash_check":true}]')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
     assert len(validate_staging(staging).matches) == 2
     assert len(reads) == 1
 
@@ -303,7 +341,8 @@ def test_quarantine_rows_cannot_exceed_measured_poll_counts(staging):
     ("sha256", [], "checksum"), ("sha256", "f" * 63, "checksum"),
     ("observed_at", "2026-10-06T12:02:00", "aware UTC"),
     ("raw_json", {}, "raw JSON"), ("raw_json", '{"duplicate":1,"duplicate":2}', "JSON"),
-    ("raw_json", '{"value":NaN}', "JSON"),
+    ("raw_json", '{"value":NaN}', "JSON"), ("raw_json", '{"value":1e400}', "JSON"),
+    ("raw_json", '{"value":-1e400}', "JSON"),
 ])
 def test_quarantine_identity_and_types_are_strict_after_resealing(staging, field, value, expected):
     problems = _read(staging / "quarantine.json")
@@ -590,3 +629,105 @@ def test_worldcup_offline_fixture_and_packaged_trusted_bytes_are_identical():
     packaged = files('arena_lakehouse').joinpath('resources/worldcup_2026.json').read_bytes()
     offline = (Path(__file__).parent / 'fixtures/worldcup-2026-pinned.json').read_bytes()
     assert packaged == offline and hashlib.sha256(packaged).hexdigest() == WORLD_CUP_SHA256
+
+
+def test_invalid_parquet_reports_the_staging_table_and_leaves_no_publication(staging, tmp_path):
+    path = staging / "history.parquet"
+    original = path.read_bytes()
+    path.write_bytes(b"incomplete parquet fixture")
+    _rehash(staging)
+    destination = tmp_path / "package"
+
+    with pytest.raises(ResearchValidationError, match="Cannot read history staging Parquet"):
+        publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert not destination.exists()
+    assert path.read_bytes() == b"incomplete parquet fixture"
+
+    path.write_bytes(original)
+    _rehash(staging)
+    assert publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))["revisions"] > 0
+
+
+@pytest.mark.parametrize("clock,error", [
+    (False, "timezone-aware"),
+    ("", "timezone-aware"),
+    (datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1))), "cannot be represented in UTC"),
+])
+def test_invalid_explicit_publication_clock_never_falls_back_to_wall_time(staging, tmp_path, clock, error):
+    destination = tmp_path / "publication"
+    with pytest.raises(ResearchValidationError, match=error):
+        publish_research(staging, destination, generated_at=clock)
+    assert not destination.exists()
+
+
+def test_failed_gold_directory_setup_removes_only_the_new_build(staging, tmp_path, monkeypatch):
+    destination = tmp_path / "research"
+    sibling = tmp_path / "research.tmp-preserved"
+    sibling.mkdir()
+    marker = sibling / "receipt"
+    marker.write_text("keep", encoding="utf-8")
+    before = (staging / "manifest.json").read_bytes()
+    mkdir = Path.mkdir
+
+    def fail_gold(path, *args, **kwargs):
+        if path.name == "gold" and path.parent.name.startswith("research.tmp-"):
+            raise OSError("fixture directory error")
+        return mkdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "mkdir", fail_gold)
+        with pytest.raises(OSError, match="fixture directory error"):
+            publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert not destination.exists()
+    assert list(tmp_path.glob("research.tmp-*")) == [sibling]
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert (staging / "manifest.json").read_bytes() == before
+    result = publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert (destination / "manifest.json").is_file() and result["matches"] > 0
+
+
+@pytest.mark.parametrize("filename", ["manifest.json", "matches.json"])
+def test_staging_rechecks_byte_budget_during_each_read(staging, monkeypatch, filename):
+    import io
+
+    from arena_lakehouse import openfootball_research
+
+    highest_size = max(path.stat().st_size for path in staging.iterdir())
+    requests = []
+
+    class Reader(io.BytesIO):
+        def read(self, size=-1):
+            requests.append(size)
+            return super().read(size)
+
+    path_open = Path.open
+
+    def grow_after_stat(path, *args, **kwargs):
+        if path == staging / filename:
+            return Reader(b" " * (highest_size + 2))
+        return path_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(openfootball_research, "MAX_FILE_BYTES", highest_size)
+    monkeypatch.setattr(Path, "open", grow_after_stat)
+    with pytest.raises(ResearchValidationError, match="Staging file changed beyond byte bounds"):
+        validate_staging(staging)
+    assert requests == [highest_size + 1]
+
+
+def test_staging_package_byte_budget_includes_the_manifest_read(staging, monkeypatch):
+    import io
+
+    from arena_lakehouse import openfootball_research
+
+    manifest = staging / "manifest.json"
+    extended = manifest.read_bytes() + b" "
+    initial_size = sum(path.stat().st_size for path in staging.iterdir())
+    path_open = Path.open
+
+    def grow_manifest(path, *args, **kwargs):
+        return io.BytesIO(extended) if path == manifest else path_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(openfootball_research, "MAX_PACKAGE_BYTES", initial_size)
+    monkeypatch.setattr(Path, "open", grow_manifest)
+    with pytest.raises(ResearchValidationError, match="Staging file changed beyond byte bounds"):
+        validate_staging(staging)
