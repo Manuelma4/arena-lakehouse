@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sqlite3
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from importlib.resources import files
@@ -590,3 +591,82 @@ def test_worldcup_offline_fixture_and_packaged_trusted_bytes_are_identical():
     packaged = files('arena_lakehouse').joinpath('resources/worldcup_2026.json').read_bytes()
     offline = (Path(__file__).parent / 'fixtures/worldcup-2026-pinned.json').read_bytes()
     assert packaged == offline and hashlib.sha256(packaged).hexdigest() == WORLD_CUP_SHA256
+
+
+@pytest.mark.parametrize("mode", ["literal", "normalized", "colliding-literal", "mixed"])
+def test_research_export_keeps_source_alias_policy_and_identity(mode, tmp_path, monkeypatch):
+    review_key = " Research Cafe\u0301 "
+    aliases = {review_key: "Reviewed Club"}
+    if mode == "colliding-literal":
+        aliases["Research Café"] = "Literal Club"
+    source = replace(SOURCE, team_aliases=aliases)
+    collector = OpenFootballCollector(tmp_path / "runtime")
+    raw = _body(dict(MATCH, team1="Research Café"))
+    if mode != "normalized":
+        # Reproduce the earlier collector's literal lookup while preserving the original catalogue.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(type(source), "normalized_aliases", lambda item: item.team_aliases or {})
+            collector.ingest_bytes(source, raw, observed_at=NOW)
+    if mode == "mixed":
+        # Model a legacy workspace that already contains both kinds of evidence.
+        with sqlite3.connect(collector.state_path) as db:
+            db.execute("INSERT INTO metadata VALUES (?, ?)",
+                       (f"source_alias_lookup:{source.source_id}", "normalized-nfc-v1"))
+    if mode in {"normalized", "mixed"}:
+        collector.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1))
+    staged = tmp_path / "staging"
+    collector.export(staged)
+    destination = tmp_path / "research"
+    if mode == "mixed":
+        assert len(_read(staged / "matches.json")) == 2
+        with pytest.raises(ResearchValidationError, match="Team identity does not match"):
+            publish_research(staged, destination, generated_at=NOW + timedelta(hours=1))
+        assert not destination.exists()
+        return
+
+    original_manifest = (staged / "manifest.json").read_bytes()
+    manifest = publish_research(staged, destination, generated_at=NOW + timedelta(hours=1))
+    assert manifest["matches"] == 1
+    assert (staged / "manifest.json").read_bytes() == original_manifest
+    assert _read(destination / "sources.json")[0]["team_aliases"] == aliases
+    [upstream] = _read(staged / "matches.json")
+    [row] = _read(destination / "matches.json")
+    assert row == dict(upstream, edition_id=upstream["source_id"])
+    assert _read(destination / "history.json") == [row]
+    identity = {"normalized": "Reviewed Club", "colliding-literal": "Literal Club"}.get(mode, "Research Café")
+    expected = hashlib.sha256(json.dumps([source.team_namespace, identity], ensure_ascii=False,
+                                        separators=(",", ":")).encode()).hexdigest()
+    assert row["team_a_id"] == "openfootball:team:" + expected[:24]
+
+
+@pytest.mark.parametrize("version", ["openfootball-staging-1.0", STAGING_VERSION_V2])
+def test_normalized_alias_recovers_from_empty_state_and_failed_staging_export(tmp_path, monkeypatch, version):
+    source = replace(SOURCE, team_aliases={" Research Cafe\u0301 ": "Reviewed Club"})
+    collector = OpenFootballCollector(tmp_path / "runtime", staging_version=version)
+    collector.workspace.mkdir()
+    collector.state_path.touch()
+    raw = _body(dict(MATCH, team1="Research Café"))
+    preview = collector.ingest_bytes(source, raw, observed_at=NOW, dry_run=True)
+    assert preview.changed == 1 and collector.state_path.read_bytes() == b""
+    assert collector.ingest_bytes(source, raw, observed_at=NOW).changed == 1
+    before = collector.state_path.read_bytes()
+    output = tmp_path / "exports" / "staging"
+
+    def fail(_table, destination, **_kwargs):
+        destination.write_bytes(b"incomplete parquet")
+        raise OSError("fixture export error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pq, "write_table", fail)
+        with pytest.raises(OSError, match="fixture export error"):
+            collector.export(output)
+    assert list(output.parent.iterdir()) == [] and collector.state_path.read_bytes() == before
+    reopened = OpenFootballCollector(collector.workspace, staging_version=version)
+    assert reopened.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1)).unchanged == 1
+    assert reopened.export(output)["matches"] == 1
+    research = tmp_path / "research"
+    assert publish_research(output, research, generated_at=NOW + timedelta(minutes=2))["matches"] == 1
+    [row] = _read(research / "matches.json")
+    assert row["team_a"] == "Research Café"
+    assert _read(research / "history.json") == [row]
+    assert _read(research / "sources.json")[0]["team_aliases"] == source.team_aliases
