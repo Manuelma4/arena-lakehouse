@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -365,6 +366,19 @@ def test_v2_unsupported_clocks_and_source_metadata_quarantine(changes):
     assert parsed.rows == [] and len(parsed.quarantine) == 1
 
 
+@pytest.mark.parametrize("date_value,clock", [("0001-01-01", "00:00 UTC+1"), ("9999-12-31", "23:59 UTC-1")])
+def test_unrepresentable_kickoff_quarantines_only_its_source_row(date_value, clock):
+    normal = dict(round="Group A", date="2026-06-11", time="12:00 UTC+0",
+                  team1="Nation One", team2="Nation Two", num=1)
+    invalid = dict(normal, date=date_value, time=clock, num=2)
+    parsed = parse_payload(body(invalid, normal, source=WORLD_CUP), WORLD_CUP, NOW,
+                           staging_version=STAGING_VERSION_V2)
+    assert [row["source_match_number"] for row in parsed.rows] == [1]
+    assert len(parsed.quarantine) == 1
+    assert parsed.quarantine[0]["index"] == 0
+    assert parsed.quarantine[0]["reason"] == "kickoff cannot be represented in UTC"
+
+
 def test_numbered_identity_survives_corrections_but_conflicts_are_symmetric():
     match = dict(round='Round of 32', date='2026-06-29', time='20:00 UTC-4',
                  team1='Nation One', team2='Nation Two', num=74, score={'ft': [1, 1], 'et': [1, 1], 'p': [3, 4]})
@@ -433,3 +447,272 @@ def test_old_v1_workspace_fingerprint_and_business_identity_remain_exact(tmp_pat
     collector.export(export)
     assert 'repository' not in json.loads((export / 'sources.json').read_text())[0]
     assert 'team_type' not in json.loads((export / 'matches.json').read_text())[0]
+
+
+def test_openfootball_alias_keys_follow_the_same_normalization_as_payload_names():
+    review_key = ' Cafe\u0301 Club '
+    source = replace(SOURCE, team_aliases={review_key: 'Reviewed Club'})
+    payload = body(dict(MATCH, team1='Café Club'))
+    parsed = parse_payload(payload, source, NOW)
+    expected = parse_payload(payload, replace(SOURCE, team_aliases={'Café Club': 'Reviewed Club'}), NOW)
+    assert parsed.rows[0]['team_a'] == 'Café Club'
+    assert parsed.rows[0]['team_a_id'] == expected.rows[0]['team_a_id']
+    assert parsed.rows[0]['match_id'] == expected.rows[0]['match_id']
+    assert source.to_wire()['team_aliases'] == {review_key: 'Reviewed Club'}
+
+
+def test_openfootball_alias_catalog_rejects_equivalent_keys():
+    source = replace(SOURCE, team_aliases={'Café Club': 'One Club', 'Cafe\u0301 Club': 'Another Club'})
+    with pytest.raises(ValueError, match='Duplicate normalized team alias'):
+        parse_payload(body(MATCH), source, NOW)
+
+
+def _legacy_alias_workspace(root, source, raw):
+    collector = OpenFootballCollector(root)
+    collector.ingest_bytes(replace(source, team_aliases=None), raw, observed_at=NOW)
+    # The former collector recorded the original catalogue but ignored a padded key.
+    with sqlite3.connect(collector.state_path) as db:
+        db.execute("UPDATE sources SET fingerprint=?, source_json=? WHERE source_id=?",
+                   (source.fingerprint, json.dumps(source.to_wire()), source.source_id))
+        db.execute("DROP TABLE metadata")  # Pre-versioned v1 workspace.
+    return collector
+
+
+def test_legacy_alias_policy_blocks_before_fetch_or_archival(tmp_path):
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Reviewed Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    legacy = _legacy_alias_workspace(tmp_path / "legacy", source, raw)
+    before = legacy.state_path.read_bytes()
+    archives = sorted(legacy.workspace.glob("raw/**/*.json"))
+    calls = []
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, content=raw)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        resumed = OpenFootballCollector(legacy.workspace, http)
+        for dry_run in (True, False):
+            with pytest.raises(AcquisitionError, match="alias lookup policy"):
+                resumed.collect(source, observed_at=NOW + timedelta(minutes=1), dry_run=dry_run)
+            with pytest.raises(AcquisitionError, match="alias lookup policy"):
+                resumed.ingest_bytes(source, raw + b"\n", observed_at=NOW + timedelta(minutes=1), dry_run=dry_run)
+    assert calls == []
+    assert legacy.state_path.read_bytes() == before
+    assert sorted(legacy.workspace.glob("raw/**/*.json")) == archives
+
+
+def test_normalized_alias_policy_resumes_after_reopen_and_304(tmp_path):
+    root = tmp_path / "fresh"
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Reviewed Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    collector = OpenFootballCollector(root)
+    first = collector.ingest_bytes(source, raw, observed_at=NOW, validators={"etag": '"one"'})
+    assert first.changed == 1
+    [first_row] = read_state(collector)
+
+    def not_modified(request):
+        assert request.headers["if-none-match"] == '"one"'
+        return httpx.Response(304)
+
+    with httpx.Client(transport=httpx.MockTransport(not_modified)) as http:
+        resumed = OpenFootballCollector(root, http)
+        second = resumed.collect(source, observed_at=NOW + timedelta(minutes=1))
+        assert second.status == "not_modified" and second.changed == 0
+        third = resumed.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=2))
+        assert third.changed == 0 and third.unchanged == 1
+    assert read_state(collector) == [first_row]
+    assert len(list(root.glob("raw/**/*.json"))) == 1
+
+
+def test_alias_policy_is_rechecked_after_preflight(tmp_path, monkeypatch):
+    import shutil
+
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Reviewed Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    previous = _legacy_alias_workspace(tmp_path / "legacy", source, raw)
+    target = tmp_path / "fresh"
+    collector = OpenFootballCollector(target)
+    preflight = collector._read_cache
+
+    def interleave(other):
+        assert preflight(other) is None
+        shutil.copytree(previous.workspace, target)
+        return None
+
+    monkeypatch.setattr(collector, "_read_cache", interleave)
+    with pytest.raises(AcquisitionError, match="alias lookup policy"):
+        collector.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1))
+    assert collector.state_path.read_bytes() == previous.state_path.read_bytes()
+    assert len(list(target.glob("raw/**/*.json"))) == 1
+
+
+def test_legacy_alias_that_keeps_the_same_identity_can_resume(tmp_path):
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Café Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    previous = _legacy_alias_workspace(tmp_path / "legacy", source, raw)
+    [first] = read_state(previous)
+    report = OpenFootballCollector(previous.workspace).ingest_bytes(
+        source, raw, observed_at=NOW + timedelta(minutes=1))
+    assert report.changed == 0 and report.unchanged == 1
+    assert read_state(previous) == [first]
+
+
+def test_failed_first_poll_does_not_leave_an_alias_policy_marker(tmp_path):
+    source = replace(SOURCE, team_aliases={" Cafe\u0301 Club ": "Reviewed Club"})
+    raw = body(dict(MATCH, team1="Café Club"))
+    collector = OpenFootballCollector(tmp_path / "fresh")
+    with collector._connect() as db:
+        db.execute("""CREATE TRIGGER reject_poll BEFORE INSERT ON polls BEGIN
+                      SELECT RAISE(FAIL, 'fixture poll error'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="fixture poll error"):
+        collector.ingest_bytes(source, raw, observed_at=NOW)
+    with sqlite3.connect(collector.state_path) as db:
+        assert db.execute("SELECT key FROM metadata").fetchall() == [("staging_version",)]
+        assert db.execute("SELECT source_id FROM sources").fetchall() == []
+        assert db.execute("SELECT event_id FROM history").fetchall() == []
+        db.execute("DROP TRIGGER reject_poll")
+    assert collector.ingest_bytes(source, raw, observed_at=NOW).changed == 1
+    assert collector.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1)).unchanged == 1
+
+
+@pytest.mark.parametrize('version', [STAGING_VERSION, STAGING_VERSION_V2])
+def test_empty_sqlite_file_can_bootstrap_staging(tmp_path, version):
+    collector = OpenFootballCollector(tmp_path, staging_version=version)
+    with closing(sqlite3.connect(collector.state_path)) as connection, connection:
+        connection.execute('VACUUM')
+    empty = collector.state_path.read_bytes()
+    payload = body(MATCH)
+
+    assert collector.ingest_bytes(SOURCE, payload, observed_at=NOW, dry_run=True).changed == 1
+    assert collector.state_path.read_bytes() == empty
+    assert collector.ingest_bytes(SOURCE, payload, observed_at=NOW).changed == 1
+    replay = collector.ingest_bytes(SOURCE, payload, observed_at=NOW + timedelta(minutes=1))
+    assert replay.unchanged == 1 and replay.changed == 0
+    assert collector.export(tmp_path / 'export')['staging_version'] == version
+
+
+def test_empty_sqlite_file_has_no_exportable_state(tmp_path):
+    collector = OpenFootballCollector(tmp_path)
+    collector.state_path.touch()
+    with pytest.raises(ValueError, match='No staging state exists'):
+        collector.export(tmp_path / 'empty-export')
+    assert not (tmp_path / 'empty-export').exists()
+
+
+def test_failed_staging_version_write_leaves_the_schema_uninitialized(tmp_path, monkeypatch):
+    collector = OpenFootballCollector(tmp_path, staging_version=STAGING_VERSION_V2)
+    connect = sqlite3.connect
+
+    class FailedVersionWrite(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            if sql.startswith('INSERT INTO metadata'):
+                raise sqlite3.OperationalError('simulated version write failure')
+            return super().execute(sql, parameters)
+
+    def connect_with_failure(*args, **kwargs):
+        return connect(*args, factory=FailedVersionWrite, **kwargs)
+
+    with monkeypatch.context() as injection:
+        injection.setattr(sqlite3, 'connect', connect_with_failure)
+        with pytest.raises(sqlite3.OperationalError, match='simulated version write failure'):
+            collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW)
+    with closing(connect(collector.state_path)) as connection:
+        assert connection.execute('SELECT name FROM sqlite_master').fetchall() == []
+    assert collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW).changed == 1
+
+
+def test_staging_connection_is_closed_when_schema_initialization_fails(tmp_path, monkeypatch):
+    actual_connect = sqlite3.connect
+    opened = []
+
+    def refuse_table_creation(*args, **kwargs):
+        connection = actual_connect(*args, **kwargs)
+        opened.append(connection)
+        connection.set_authorizer(
+            lambda operation, *_: sqlite3.SQLITE_DENY if operation == sqlite3.SQLITE_CREATE_TABLE else sqlite3.SQLITE_OK
+        )
+        return connection
+
+    collector = OpenFootballCollector(tmp_path)
+    monkeypatch.setattr(sqlite3, "connect", refuse_table_creation)
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            collector._connect()
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            opened[0].execute("SELECT 1")
+    finally:
+        for connection in opened:
+            connection.close()
+
+
+@pytest.mark.parametrize("version", [STAGING_VERSION, STAGING_VERSION_V2])
+def test_failed_staging_export_removes_only_its_incomplete_directory(tmp_path, monkeypatch, version):
+    collector = OpenFootballCollector(tmp_path / "staging", staging_version=version)
+    collector.workspace.mkdir()
+    collector.state_path.touch()
+    collector.ingest_bytes(SOURCE, body(MATCH), observed_at=NOW)
+    before = collector.state_path.read_bytes()
+    destination = tmp_path / "exports" / "example"
+    unrelated = destination.with_name("example.tmp-preserved")
+    unrelated.mkdir(parents=True)
+    (unrelated / "receipt").write_text("another export", encoding="utf-8")
+
+    def fail_write(_table, target, **_kwargs):
+        target.write_bytes(b"partial Parquet")
+        raise OSError("fixture disk error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pq, "write_table", fail_write)
+        with pytest.raises(OSError, match="fixture disk error"):
+            collector.export(destination)
+    assert list(destination.parent.iterdir()) == [unrelated]
+    assert (unrelated / "receipt").read_text(encoding="utf-8") == "another export"
+    assert collector.state_path.read_bytes() == before
+
+    manifest = collector.export(destination)
+    assert manifest["matches"] == 1 and manifest["staging_version"] == version
+    assert (destination / "manifest.json").is_file()
+
+
+def test_numbered_national_legacy_alias_resume_preserves_original_revision(tmp_path, monkeypatch):
+    raw = PINNED_BODY.read_bytes()
+    source = replace(WORLD_CUP, team_aliases={" Spain ": "Reviewed Spain"})
+    collector = OpenFootballCollector(tmp_path, staging_version=STAGING_VERSION_V2)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(type(source), "normalized_aliases", lambda self: self.team_aliases or {})
+        first = collector.ingest_bytes(source, raw, observed_at=NOW, validators={"etag": '"legacy"'})
+
+    with closing(sqlite3.connect(collector.state_path)) as db, db:
+        db.execute("DELETE FROM metadata WHERE key=?", [f"source_alias_lookup:{source.source_id}"])
+        assert db.execute("SELECT value FROM metadata WHERE key='staging_version'").fetchone() == (STAGING_VERSION_V2,)
+
+    original = next(row for row in read_state(collector) if row["source_match_number"] == 104)
+    refreshed = parse_payload(raw, source, NOW, staging_version=STAGING_VERSION_V2)
+    numbered = next(row for row in refreshed.rows if row["source_match_number"] == 104)
+    assert first.changed == 104
+    assert numbered["match_id"] == original["match_id"]
+    assert numbered["identity_basis"] == original["identity_basis"] == "competition-season-source-match-number"
+    assert numbered["team_a_id"] != original["team_a_id"]
+
+    previous_bytes = collector.state_path.read_bytes()
+    previous_history = read_state(collector, "history")
+    previous_archives = {path: path.read_bytes() for path in (tmp_path / "raw").rglob("*.json")}
+    assert previous_archives == {tmp_path / first.archive_path: raw}
+    attempts = []
+
+    def respond(request):
+        attempts.append(request)
+        return httpx.Response(304)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        resumed = OpenFootballCollector(tmp_path, http, staging_version=STAGING_VERSION_V2)
+        for dry_run in (False, True):
+            with pytest.raises(AcquisitionError, match="alias lookup policy"):
+                resumed.collect(source, observed_at=NOW + timedelta(minutes=1), dry_run=dry_run)
+            with pytest.raises(AcquisitionError, match="alias lookup policy"):
+                resumed.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1), dry_run=dry_run)
+    assert attempts == []
+    assert collector.state_path.read_bytes() == previous_bytes
+    assert read_state(collector, "history") == previous_history
+    assert {path: path.read_bytes() for path in (tmp_path / "raw").rglob("*.json")} == previous_archives

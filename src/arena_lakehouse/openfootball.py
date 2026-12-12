@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 import pyarrow as pa
@@ -110,6 +111,25 @@ class Source:
                 _name(original, "alias")
                 _name(canonical, "canonical alias")
 
+    def normalized_aliases(self):
+        """Normalize the lookup while retaining the original catalogue wire values."""
+        if self.team_aliases is None:
+            return {}
+        if not isinstance(self.team_aliases, dict):
+            raise ValueError("team_aliases must contain reviewed name mappings")
+        aliases = {}
+        for original, canonical in self.team_aliases.items():
+            name = _name(original, "alias")
+            if name in aliases:
+                raise ValueError("Duplicate normalized team alias")
+            aliases[name] = _name(canonical, "canonical alias")
+        return aliases
+
+    def alias_lookup_changes_identity(self):
+        literal = self.team_aliases or {}
+        return any(_name(literal.get(name, name), "canonical alias") != target
+                   for name, target in self.normalized_aliases().items())
+
     @property
     def url(self):
         return f"https://raw.githubusercontent.com/openfootball/{self.repository}/{self.source_ref}/{self.path}"
@@ -137,6 +157,7 @@ def load_sources(path: Path) -> dict[str, Source]:
     sources, scopes = {}, set()
     for row in payload["sources"]:
         source = Source(**row)
+        source.normalized_aliases()
         if source.source_id in sources:
             raise ValueError("Duplicate source ID")
         scope = (source.competition_id, source.season)
@@ -183,9 +204,12 @@ def _kickoff(value, source_date, *, allow_offset):
     if offset > 14 * 60:
         raise ValueError("UTC offset exceeds the supported 14-hour bound")
     offset *= -1 if sign == "-" else 1
-    instant = datetime.fromisoformat(source_date + "T" + clock).replace(
-        tzinfo=timezone(timedelta(minutes=offset))).astimezone(timezone.utc)
-    return clock, offset, _utc(instant), "offset_minute"
+    instant = datetime.fromisoformat(source_date + "T" + clock).replace(tzinfo=timezone(timedelta(minutes=offset)))
+    try:
+        start = _utc(instant)
+    except OverflowError as error:
+        raise ValueError("kickoff cannot be represented in UTC") from error
+    return clock, offset, start, "offset_minute"
 
 
 def parse_payload(body: bytes, source: Source, observed_at: datetime, *, staging_version=STAGING_VERSION) -> ParseResult:
@@ -208,6 +232,7 @@ def parse_payload(body: bytes, source: Source, observed_at: datetime, *, staging
             raise ValueError("matches must be an array of at most 10000 rows")
     except (UnicodeError, ValueError, RecursionError) as error:
         return ParseResult([], [dict(index=None, reason=str(error), raw=None)], 0)
+    aliases = source.normalized_aliases()
     candidates, quarantine = {}, []
     for index, raw in enumerate(matches):
         try:
@@ -224,9 +249,8 @@ def parse_payload(body: bytes, source: Source, observed_at: datetime, *, staging
             local_time, offset, start, precision = _kickoff(raw.get("time"), source_date,
                 allow_offset=staging_version == STAGING_VERSION_V2 and source.repository == "worldcup.json")
             sf, sa, details = _score(raw.get("score"))
-            aliases = source.team_aliases or {}
-            a_identity = _name(aliases.get(a, a), "canonical team1")
-            b_identity = _name(aliases.get(b, b), "canonical team2")
+            a_identity = aliases.get(a, a)
+            b_identity = aliases.get(b, b)
             if a_identity == b_identity:
                 raise ValueError("Reviewed aliases resolve both opponents to one team")
             team_a_id = "openfootball:team:" + _hash([source.team_namespace, a_identity])[:24]
@@ -312,52 +336,74 @@ class OpenFootballCollector:
         self.sleep, self.monotonic, self.last_request = sleep, monotonic, None
 
     def _check_version(self, connection):
+        """Check an initialized workspace, or return false for an empty database."""
         has_metadata = connection.execute("SELECT name FROM sqlite_master WHERE name='metadata'").fetchone()
+        if not has_metadata and connection.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
+            return False
         row = connection.execute("SELECT value FROM metadata WHERE key='staging_version'").fetchone() \
             if has_metadata else None
         stored = row[0] if row else STAGING_VERSION
         if stored != self.staging_version:
             raise AcquisitionError("Workspace staging version differs; create a separate workspace, never migrate implicitly")
+        return True
 
     def _connect(self):
         self.workspace.mkdir(parents=True, exist_ok=True)
-        existing = self.state_path.exists()
         connection = sqlite3.connect(self.state_path, timeout=5)
-        if existing:
-            try:
-                self._check_version(connection)
-            except Exception:
-                connection.close()
-                raise
-        connection.executescript("""
-            CREATE TABLE IF NOT EXISTS sources(source_id TEXT PRIMARY KEY, fingerprint TEXT, source_json TEXT);
-            CREATE TABLE IF NOT EXISTS cache(source_id TEXT PRIMARY KEY, sha256 TEXT, etag TEXT,
-                last_modified TEXT, archive_path TEXT);
-            CREATE TABLE IF NOT EXISTS current(match_id TEXT PRIMARY KEY, source_id TEXT,
-                business_hash TEXT, revision INTEGER, row_json TEXT);
-            CREATE TABLE IF NOT EXISTS history(event_id TEXT PRIMARY KEY, source_id TEXT,
-                match_id TEXT, revision INTEGER, observed_at TEXT, row_json TEXT);
-            CREATE TABLE IF NOT EXISTS quarantine(source_id TEXT, sha256 TEXT, row_index INTEGER,
-                reason TEXT, observed_at TEXT, raw_json TEXT, UNIQUE(source_id,sha256,row_index,reason));
-            CREATE TABLE IF NOT EXISTS polls(poll_id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
-                status TEXT, sha256 TEXT, changed INTEGER, quarantined INTEGER);
-        """)
-        if not existing:
-            connection.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)")
-            connection.execute("INSERT INTO metadata VALUES ('staging_version',?)", [self.staging_version])
-            connection.commit()
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                initialized = self._check_version(connection)
+                for statement in (
+                    """CREATE TABLE IF NOT EXISTS sources(
+                        source_id TEXT PRIMARY KEY, fingerprint TEXT, source_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS cache(source_id TEXT PRIMARY KEY, sha256 TEXT, etag TEXT,
+                        last_modified TEXT, archive_path TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS current(match_id TEXT PRIMARY KEY, source_id TEXT,
+                        business_hash TEXT, revision INTEGER, row_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS history(event_id TEXT PRIMARY KEY, source_id TEXT,
+                        match_id TEXT, revision INTEGER, observed_at TEXT, row_json TEXT)""",
+                    """CREATE TABLE IF NOT EXISTS quarantine(source_id TEXT, sha256 TEXT, row_index INTEGER,
+                        reason TEXT, observed_at TEXT, raw_json TEXT, UNIQUE(source_id,sha256,row_index,reason))""",
+                    """CREATE TABLE IF NOT EXISTS polls(poll_id INTEGER PRIMARY KEY, source_id TEXT, observed_at TEXT,
+                        status TEXT, sha256 TEXT, changed INTEGER, quarantined INTEGER)""",
+                ):
+                    connection.execute(statement)
+                if not initialized:
+                    connection.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)")
+                    connection.execute("INSERT INTO metadata VALUES ('staging_version',?)", [self.staging_version])
+        except BaseException:
+            connection.close()
+            raise
         return connection
+
+    @staticmethod
+    def _alias_policy_key(source):
+        return f"source_alias_lookup:{source.source_id}"
+
+    def _check_source_policy(self, connection, source, changes_identity):
+        previous = connection.execute("SELECT fingerprint FROM sources WHERE source_id=?", [source.source_id]).fetchone()
+        if previous is None:
+            return
+        if previous[0] != source.fingerprint:
+            raise AcquisitionError("Source catalogue changed; use a reviewed new source ID/workspace")
+        if changes_identity:
+            has_metadata = connection.execute("SELECT name FROM sqlite_master WHERE name='metadata'").fetchone()
+            policy = connection.execute("SELECT value FROM metadata WHERE key=?", [self._alias_policy_key(source)]).fetchone() \
+                if has_metadata else None
+            if policy != ("normalized-nfc-v1",):
+                raise AcquisitionError("Existing source has no compatible alias lookup policy; use a reviewed new workspace")
 
     def _read_cache(self, source):
         if self.staging_version == STAGING_VERSION and source.repository != "football.json":
             raise ValueError("World Cup acquisition requires an explicit v2 staging workspace")
+        changes_identity = source.alias_lookup_changes_identity()
         if not self.state_path.exists():
             return None
         with closing(sqlite3.connect(self.state_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            self._check_version(connection)
-            previous = connection.execute("SELECT fingerprint FROM sources WHERE source_id=?", [source.source_id]).fetchone()
-            if previous and previous[0] != source.fingerprint:
-                raise AcquisitionError("Source catalogue changed; use a reviewed new source ID/workspace")
+            if not self._check_version(connection):
+                return None
+            self._check_source_policy(connection, source, changes_identity)
             row = connection.execute("SELECT sha256,etag,last_modified,archive_path FROM cache WHERE source_id=?",
                                      [source.source_id]).fetchone()
         cache = dict(zip(("sha256", "etag", "last_modified", "archive_path"), row)) if row else None
@@ -476,10 +522,9 @@ class OpenFootballCollector:
             if not dry_run:
                 connection.execute("BEGIN IMMEDIATE")
             has_tables = connection.execute("SELECT name FROM sqlite_master WHERE name='sources'").fetchone()
-            existing = connection.execute("SELECT fingerprint FROM sources WHERE source_id=?", [source.source_id]).fetchone() \
-                if has_tables else None
-            if existing and existing[0] != source.fingerprint:
-                raise AcquisitionError("Source catalogue changed; use a reviewed new source ID/workspace")
+            changes_identity = source.alias_lookup_changes_identity()
+            if has_tables:
+                self._check_source_policy(connection, source, changes_identity)
             previous_time = connection.execute("SELECT MAX(observed_at) FROM polls WHERE source_id=?",
                                                [source.source_id]).fetchone()[0] if has_tables else None
             if previous_time and observed < previous_time:
@@ -487,6 +532,10 @@ class OpenFootballCollector:
             if not dry_run:
                 connection.execute("INSERT OR IGNORE INTO sources VALUES (?,?,?)",
                                    [source.source_id, source.fingerprint, _json(source.to_wire(self.staging_version))])
+                if changes_identity:
+                    connection.execute("CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT)")
+                    connection.execute("INSERT OR IGNORE INTO metadata VALUES (?,?)",
+                                       [self._alias_policy_key(source), "normalized-nfc-v1"])
             for row in parsed.rows if parsed else []:
                 business = {k: v for k, v in row.items() if k not in
                             ("observed_at", "source_sha256", "source_url", "license", "license_url")}
@@ -536,8 +585,9 @@ class OpenFootballCollector:
         if output.exists():
             raise ValueError("Staging export destination already exists")
         with closing(sqlite3.connect(self.state_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            self._check_version(connection)
             connection.execute("BEGIN")
+            if not self._check_version(connection):
+                raise ValueError("No staging state exists")
             current = [json.loads(row[0]) for row in connection.execute("SELECT row_json FROM current ORDER BY match_id")]
             history = [json.loads(row[0]) for row in connection.execute(
                 "SELECT row_json FROM history ORDER BY match_id,revision")]
@@ -548,24 +598,25 @@ class OpenFootballCollector:
                 return [dict(zip(columns, row)) for row in cursor]
             quarantine, polls = records("quarantine"), records("polls")
         output.parent.mkdir(parents=True, exist_ok=True)
-        temporary = output.with_name(output.name + ".tmp-" + uuid.uuid4().hex)
-        temporary.mkdir()
-        for name, rows in (("matches", current), ("history", history), ("sources", sources),
-                           ("quarantine", quarantine), ("polls", polls)):
-            (temporary / f"{name}.json").write_text(_json(rows) + "\n", encoding="utf-8")
-        schema = parquet_schema(self.staging_version)
-        for name, rows in (("matches", current), ("history", history)):
-            pq.write_table(pa.Table.from_pylist(rows, schema=schema), temporary / f"{name}.parquet", compression="zstd")
-        files = {path.name: _hash(path.read_bytes()) for path in sorted(temporary.iterdir())}
-        manifest = dict(staging_version=self.staging_version, data_kind="open_data", provider="openfootball",
-            license="CC0-1.0", license_url=LICENSE_URL, canonical_compatible=False,
-            generated_at=_utc(datetime.now(timezone.utc)), matches=len(current), revisions=len(history),
-            quarantine_rows=len(quarantine), sources=len(sources), files=files,
-            precision_note="Source dates/local wall times have no inferred UTC kickoff or completion instant"
-            if self.staging_version == STAGING_VERSION else
-            "UTC kickoff is derived only from an explicit source numeric offset; completion remains unknown")
-        (temporary / "manifest.json").write_text(_json(manifest) + "\n", encoding="utf-8")
-        os.replace(temporary, output)
+        with TemporaryDirectory(dir=output.parent, prefix=output.name + ".tmp-") as directory:
+            temporary = Path(directory) / "package"
+            temporary.mkdir()
+            for name, rows in (("matches", current), ("history", history), ("sources", sources),
+                               ("quarantine", quarantine), ("polls", polls)):
+                (temporary / f"{name}.json").write_text(_json(rows) + "\n", encoding="utf-8")
+            schema = parquet_schema(self.staging_version)
+            for name, rows in (("matches", current), ("history", history)):
+                pq.write_table(pa.Table.from_pylist(rows, schema=schema), temporary / f"{name}.parquet", compression="zstd")
+            files = {path.name: _hash(path.read_bytes()) for path in sorted(temporary.iterdir())}
+            manifest = dict(staging_version=self.staging_version, data_kind="open_data", provider="openfootball",
+                license="CC0-1.0", license_url=LICENSE_URL, canonical_compatible=False,
+                generated_at=_utc(datetime.now(timezone.utc)), matches=len(current), revisions=len(history),
+                quarantine_rows=len(quarantine), sources=len(sources), files=files,
+                precision_note="Source dates/local wall times have no inferred UTC kickoff or completion instant"
+                if self.staging_version == STAGING_VERSION else
+                "UTC kickoff is derived only from an explicit source numeric offset; completion remains unknown")
+            (temporary / "manifest.json").write_text(_json(manifest) + "\n", encoding="utf-8")
+            os.replace(temporary, output)
         return manifest
 
 
