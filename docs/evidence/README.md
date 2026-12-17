@@ -1,7 +1,66 @@
 # Local verification evidence
 
+[Completed offline baseline suites](offline-baseline-suites-2026-10-19.json) record
+2,176 consumer and 774 producer passes, with nine and one Windows symlink omissions.
+Their initial harness, later phase-accounting checks and additive source-feature
+scopes remain separate; see [the verification note](../OFFLINE_TEST_VERIFICATION_2026-10-19.md).
+
+[Approved source-evidence delivery](source-evidence-delivery-2026-10-19.json)
+records the optional checked metadata exporter and its full-application consumer
+integration. Its 76 exporter cases and final harness checks are separate from
+the earlier feature and baseline full-suite scopes. The report preserves the
+derived-index restart distinction and the limited role of declared lineage and
+quality metadata. Read [the delivery note](../SOURCE_EVIDENCE_DELIVERY_2026-10-19.md).
+
+[Historical acquisition and handoff](historical-acquisition-local-2026-10-08.json)
+records a real nine-request Figshare capture of the pinned CC BY 4.0 originals,
+successful World Cup detail normalization, independent consumer validation of all
+64 matches, and zero-request immutable replay. The separate 96 transport fixtures
+do not establish sporting accuracy or real-time availability.
+
+[8 October local continuation](local-continuation-2026-10-08.json) records bounded
+free collection, detail-integrity checks and durable polling identity. Earlier
+reports retain their original environment and verification scope.
+
+Final transfer: [handoff verification](handoff-verification-2026-10-07.json).
+The [Docker idle recovery](docker-idle-recovery-2026-10-07.json) records a later
+failed host repair, separately from the successful native Spark acceptance.
+
+Latest continuation: [native 10k Spark and event identity](spark-native-local-2026-10-07.json)
+and [private match insights](match-insights-local-2026-10-07.json). Native 10k
+execution passed; million-event execution and actual-process recovery remain
+pending. The older reports retain their original preparation boundaries.
+
+The [7 October Windows continuation](local-plan-continuation-2026-10-07.json)
+records read-only source monitoring, scoped tests, 10k workload preparation and
+a repaired Docker/WSL2 container check. It does not claim a new Spark run,
+source acquisition, managed execution or inference.
+
 Environment: Windows host, Docker Desktop Linux backend, Python 3.11,
 Java 17, Spark 4.1.3 and Delta 4.4.0 (Spark 4.1 JVM artifact).
+
+The [7 October handoff](../HANDOFF.md) identifies the portable checkpoint and
+remaining execution gates. [Event identity preflight](../event-identity-preflight.md)
+records 26 passing offline relational/control tests; native Spark verification
+of that revision is now recorded in the native continuation above.
+
+## Million-observation workload preparation
+
+[scale-1m-workload-preparation.json](scale-1m-workload-preparation.json) records
+actual generation and full validation of 1,000,000 synthetic observations across
+500,000 matches and ten shards. Generation took 42.49 seconds; validation took
+67.98 seconds. The package occupies 599,636,595 bytes, with unchanged generator
+source hashes before and after execution. These are workload preparation
+measurements. Spark ingestion, replay, recovery and scale throughput remain
+unmeasured for this package; the existing 10k execution gate comes first.
+
+[scale-1m-reference-preparation.json](scale-1m-reference-preparation.json) records
+the independent SQLite reference prepared in 230.00 seconds: one million
+observations/history rows, 500,000 current matches and 128 team aggregates.
+Replaying the first 100,000 observations preserved the state and Gold values;
+a conflicting transaction rolled back completely. Four bounded Parquet exports
+retain checksums. This prepares expected results for the later Spark comparison;
+it measures neither Spark throughput nor pipeline recovery.
 
 ## Paired source publication - v0.7.0
 
@@ -121,7 +180,8 @@ experiment. Six hundred current matches produce the same aggregates in layouts
 with 16 files (127,652 bytes) and two files (33,794 bytes). Median sampled query
 times were 1.125 seconds and 0.644 seconds. The 24.18-second first query exposes
 cold-start/cache effects; the 1.75x observed ratio is not a controlled production
-performance claim. There is no million-event or managed OPTIMIZE evidence yet.
+performance claim. There is no million-event Spark execution or managed OPTIMIZE
+evidence yet.
 
 `databricks-bundle-schema.json` records official CLI 1.19.0 offline JSON Schema
 validation. No authentication or workspace deployment occurred. Managed Auto

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sqlite3
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from importlib.resources import files
@@ -108,6 +109,21 @@ def test_competition_coverage_uses_source_dates_and_measured_counts(staging, tmp
     assert _read(output / "sources.json") == _read(staging / "sources.json")
 
 
+def test_staging_generation_cannot_predate_last_poll(staging, tmp_path):
+    manifest_path = staging / "manifest.json"
+    manifest = _read(manifest_path)
+    manifest["generated_at"] = "2026-10-06T12:02:00Z"
+    _write(manifest_path, manifest)
+    assert validate_staging(staging).as_of == "2026-10-06T12:02:00.000000Z"
+
+    manifest["generated_at"] = "2026-10-06T12:01:59.999999Z"
+    _write(manifest_path, manifest)
+    output = tmp_path / "research"
+    with pytest.raises(ResearchValidationError, match="Staging generation predates the latest poll"):
+        publish_research(staging, output, generated_at=NOW + timedelta(hours=1))
+    assert not output.exists()
+
+
 def test_dataset_identity_excludes_publication_clocks_and_matches_independent_hash(staging, tmp_path):
     one, two = tmp_path / "one", tmp_path / "two"
     first = publish_research(staging, one, generated_at=NOW + timedelta(hours=1))
@@ -137,6 +153,40 @@ def test_output_is_immutable_and_failed_validation_creates_no_destination(stagin
     with pytest.raises(ResearchValidationError, match="checksum mismatch"):
         publish_research(staging, tmp_path / "never-created", generated_at=NOW + timedelta(hours=2))
     assert not (tmp_path / "never-created").exists()
+
+
+def test_research_output_cannot_be_nested_under_staging(staging):
+    before = {path.name: path.read_bytes() for path in staging.iterdir()}
+    destination = staging / "exports" / "research"
+    with pytest.raises(ResearchValidationError, match="destination must be outside the staging package"):
+        publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert {path.name: path.read_bytes() for path in staging.iterdir()} == before
+
+
+def test_failed_research_publication_retries_with_the_same_staging(staging, tmp_path, monkeypatch):
+    destination = tmp_path / "published" / "research"
+    original = {path.name: path.read_bytes() for path in staging.iterdir()}
+    with pytest.raises(ResearchValidationError, match="timezone-aware"):
+        publish_research(staging, destination, generated_at=False)
+    assert not destination.parent.exists()
+    with pytest.raises(ResearchValidationError, match="destination must be outside the staging package"):
+        publish_research(staging, staging / "export" / "research", generated_at=NOW + timedelta(hours=1))
+
+    mkdir = Path.mkdir
+
+    def fail_gold(path, *args, **kwargs):
+        if path.name == "gold" and path.parent.parent == destination.parent:
+            raise OSError("fixture: gold setup failed")
+        return mkdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "mkdir", fail_gold)
+        with pytest.raises(OSError, match="gold setup failed"):
+            publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert list(destination.parent.iterdir()) == []
+    result = publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert set(result["files"]) == RESEARCH_FILES
+    assert {path.name: path.read_bytes() for path in staging.iterdir()} == original
 
 
 def test_aware_publication_clock_cannot_predate_observation(staging, tmp_path):
@@ -271,14 +321,18 @@ def test_reviewed_alias_values_use_collector_nfc_and_strip_normalization(tmp_pat
 
 
 def test_semantic_parser_consumes_the_same_bytes_whose_hash_was_verified(staging, monkeypatch):
-    original, reads = Path.read_bytes, []
-    def read(path):
+    import io
+
+    original, reads = Path.open, []
+
+    def open_file(path, *args, **kwargs):
         if path == staging / "matches.json":
             reads.append(path)
             if len(reads) > 1:
-                return b'[{"tampered_after_hash_check":true}]'
-        return original(path)
-    monkeypatch.setattr(Path, "read_bytes", read)
+                return io.BytesIO(b'[{"tampered_after_hash_check":true}]')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
     assert len(validate_staging(staging).matches) == 2
     assert len(reads) == 1
 
@@ -303,7 +357,8 @@ def test_quarantine_rows_cannot_exceed_measured_poll_counts(staging):
     ("sha256", [], "checksum"), ("sha256", "f" * 63, "checksum"),
     ("observed_at", "2026-10-06T12:02:00", "aware UTC"),
     ("raw_json", {}, "raw JSON"), ("raw_json", '{"duplicate":1,"duplicate":2}', "JSON"),
-    ("raw_json", '{"value":NaN}', "JSON"),
+    ("raw_json", '{"value":NaN}', "JSON"), ("raw_json", '{"value":1e400}', "JSON"),
+    ("raw_json", '{"value":-1e400}', "JSON"),
 ])
 def test_quarantine_identity_and_types_are_strict_after_resealing(staging, field, value, expected):
     problems = _read(staging / "quarantine.json")
@@ -356,7 +411,16 @@ def _append_poll(staging, **changes):
 
 def test_304_requires_previously_collected_checksum(staging):
     _append_poll(staging, status="not_modified", sha256="f" * 64)
-    with pytest.raises(ResearchValidationError, match="previously collected body checksum"):
+    with pytest.raises(ResearchValidationError, match="current source archive"):
+        validate_staging(staging)
+
+
+def test_304_cannot_restore_an_older_same_source_archive(staging):
+    polls = _read(staging / "polls.json")
+    earlier = polls[0]["sha256"]
+    assert earlier != polls[-1]["sha256"]
+    _append_poll(staging, status="not_modified", sha256=earlier)
+    with pytest.raises(ResearchValidationError, match="304 poll does not reference the current source archive"):
         validate_staging(staging)
 
 
@@ -486,12 +550,27 @@ def test_v2_resealed_clock_identity_and_metadata_tampering_rejected(staging_v2, 
         validate_staging(staging_v2)
 
 
+@pytest.mark.parametrize(("day", "wall", "offset"), [
+    ("0001-01-01", "00:00", 60),
+    ("9999-12-31", "23:59", -60),
+])
+def test_v2_unrepresentable_kickoff_identifies_the_source_clock(staging_v2, tmp_path, day, wall, offset):
+    rows = _read(staging_v2 / "matches.json")
+    final = next(row for row in rows if row["source_match_number"] == 104)
+    final.update(source_date=day, local_time=wall, utc_offset_minutes=offset)
+    _rewrite_rows(staging_v2, "matches", rows)
+    output = tmp_path / "output"
+    with pytest.raises(ResearchValidationError, match="UTC kickoff cannot be represented in UTC"):
+        publish_research(staging_v2, output)
+    assert not output.exists()
+
+
 def test_v2_pinned_source_poll_cannot_claim_other_body(staging_v2):
     polls = _read(staging_v2 / 'polls.json')
     next(p for p in polls if p['source_id'] == 'worldcup-2026')['sha256'] = 'f' * 64
     _write(staging_v2 / 'polls.json', polls)
     _rehash(staging_v2)
-    with pytest.raises(ResearchValidationError, match='Pinned World Cup poll checksum'):
+    with pytest.raises(ResearchValidationError, match='Pinned national poll checksum'):
         validate_staging(staging_v2)
 
 
@@ -590,3 +669,201 @@ def test_worldcup_offline_fixture_and_packaged_trusted_bytes_are_identical():
     packaged = files('arena_lakehouse').joinpath('resources/worldcup_2026.json').read_bytes()
     offline = (Path(__file__).parent / 'fixtures/worldcup-2026-pinned.json').read_bytes()
     assert packaged == offline and hashlib.sha256(packaged).hexdigest() == WORLD_CUP_SHA256
+
+
+
+@pytest.mark.parametrize("use_alias", [False, True])
+def test_research_export_preserves_staging_inventory(staging, tmp_path, use_alias):
+    original = {path.relative_to(staging): path.read_bytes() for path in staging.rglob("*") if path.is_file()}
+    if use_alias:
+        parent = tmp_path / "alias"
+        parent.symlink_to(staging, target_is_directory=True)
+    else:
+        parent = staging
+
+    with pytest.raises(ResearchValidationError, match="outside the staging package"):
+        publish_research(staging, parent / "new" / "research", generated_at=NOW + timedelta(hours=1))
+
+    assert not (staging / "new").exists()
+    assert {path.relative_to(staging): path.read_bytes() for path in staging.rglob("*") if path.is_file()} == original
+
+
+def test_invalid_parquet_reports_the_staging_table_and_leaves_no_publication(staging, tmp_path):
+    path = staging / "history.parquet"
+    original = path.read_bytes()
+    path.write_bytes(b"incomplete parquet fixture")
+    _rehash(staging)
+    destination = tmp_path / "package"
+
+    with pytest.raises(ResearchValidationError, match="Cannot read history staging Parquet"):
+        publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert not destination.exists()
+    assert path.read_bytes() == b"incomplete parquet fixture"
+
+    path.write_bytes(original)
+    _rehash(staging)
+    assert publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))["revisions"] > 0
+
+
+@pytest.mark.parametrize("clock,error", [
+    (False, "timezone-aware"),
+    ("", "timezone-aware"),
+    (datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1))), "cannot be represented in UTC"),
+])
+def test_invalid_explicit_publication_clock_never_falls_back_to_wall_time(staging, tmp_path, clock, error):
+    destination = tmp_path / "publication"
+    with pytest.raises(ResearchValidationError, match=error):
+        publish_research(staging, destination, generated_at=clock)
+    assert not destination.exists()
+
+
+def test_failed_gold_directory_setup_removes_only_the_new_build(staging, tmp_path, monkeypatch):
+    destination = tmp_path / "research"
+    sibling = tmp_path / "research.tmp-preserved"
+    sibling.mkdir()
+    marker = sibling / "receipt"
+    marker.write_text("keep", encoding="utf-8")
+    before = (staging / "manifest.json").read_bytes()
+    mkdir = Path.mkdir
+
+    def fail_gold(path, *args, **kwargs):
+        if path.name == "gold" and path.parent.name.startswith("research.tmp-"):
+            raise OSError("fixture directory error")
+        return mkdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "mkdir", fail_gold)
+        with pytest.raises(OSError, match="fixture directory error"):
+            publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert not destination.exists()
+    assert list(tmp_path.glob("research.tmp-*")) == [sibling]
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert (staging / "manifest.json").read_bytes() == before
+    result = publish_research(staging, destination, generated_at=NOW + timedelta(hours=1))
+    assert (destination / "manifest.json").is_file() and result["matches"] > 0
+
+
+@pytest.mark.parametrize("filename", ["manifest.json", "matches.json"])
+def test_staging_rechecks_byte_budget_during_each_read(staging, monkeypatch, filename):
+    import io
+
+    from arena_lakehouse import openfootball_research
+
+    highest_size = max(path.stat().st_size for path in staging.iterdir())
+    requests = []
+
+    class Reader(io.BytesIO):
+        def read(self, size=-1):
+            requests.append(size)
+            return super().read(size)
+
+    path_open = Path.open
+
+    def grow_after_stat(path, *args, **kwargs):
+        if path == staging / filename:
+            return Reader(b" " * (highest_size + 2))
+        return path_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(openfootball_research, "MAX_FILE_BYTES", highest_size)
+    monkeypatch.setattr(Path, "open", grow_after_stat)
+    with pytest.raises(ResearchValidationError, match="Staging file changed beyond byte bounds"):
+        validate_staging(staging)
+    assert requests == [highest_size + 1]
+
+
+def test_staging_package_byte_budget_includes_the_manifest_read(staging, monkeypatch):
+    import io
+
+    from arena_lakehouse import openfootball_research
+
+    manifest = staging / "manifest.json"
+    extended = manifest.read_bytes() + b" "
+    initial_size = sum(path.stat().st_size for path in staging.iterdir())
+    path_open = Path.open
+
+    def grow_manifest(path, *args, **kwargs):
+        return io.BytesIO(extended) if path == manifest else path_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(openfootball_research, "MAX_PACKAGE_BYTES", initial_size)
+    monkeypatch.setattr(Path, "open", grow_manifest)
+    with pytest.raises(ResearchValidationError, match="Staging file changed beyond byte bounds"):
+        validate_staging(staging)
+
+
+@pytest.mark.parametrize("mode", ["literal", "normalized", "colliding-literal", "mixed"])
+def test_research_export_keeps_source_alias_policy_and_identity(mode, tmp_path, monkeypatch):
+    review_key = " Research Cafe\u0301 "
+    aliases = {review_key: "Reviewed Club"}
+    if mode == "colliding-literal":
+        aliases["Research Café"] = "Literal Club"
+    source = replace(SOURCE, team_aliases=aliases)
+    collector = OpenFootballCollector(tmp_path / "runtime")
+    raw = _body(dict(MATCH, team1="Research Café"))
+    if mode != "normalized":
+        # Reproduce the earlier collector's literal lookup while preserving the original catalogue.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(type(source), "normalized_aliases", lambda item: item.team_aliases or {})
+            collector.ingest_bytes(source, raw, observed_at=NOW)
+    if mode == "mixed":
+        # Model a legacy workspace that already contains both kinds of evidence.
+        with sqlite3.connect(collector.state_path) as db:
+            db.execute("INSERT INTO metadata VALUES (?, ?)",
+                       (f"source_alias_lookup:{source.source_id}", "normalized-nfc-v1"))
+    if mode in {"normalized", "mixed"}:
+        collector.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1))
+    staged = tmp_path / "staging"
+    collector.export(staged)
+    destination = tmp_path / "research"
+    if mode == "mixed":
+        assert len(_read(staged / "matches.json")) == 2
+        with pytest.raises(ResearchValidationError, match="Team identity does not match"):
+            publish_research(staged, destination, generated_at=NOW + timedelta(hours=1))
+        assert not destination.exists()
+        return
+
+    original_manifest = (staged / "manifest.json").read_bytes()
+    manifest = publish_research(staged, destination, generated_at=NOW + timedelta(hours=1))
+    assert manifest["matches"] == 1
+    assert (staged / "manifest.json").read_bytes() == original_manifest
+    assert _read(destination / "sources.json")[0]["team_aliases"] == aliases
+    [upstream] = _read(staged / "matches.json")
+    [row] = _read(destination / "matches.json")
+    assert row == dict(upstream, edition_id=upstream["source_id"])
+    assert _read(destination / "history.json") == [row]
+    identity = {"normalized": "Reviewed Club", "colliding-literal": "Literal Club"}.get(mode, "Research Café")
+    expected = hashlib.sha256(json.dumps([source.team_namespace, identity], ensure_ascii=False,
+                                        separators=(",", ":")).encode()).hexdigest()
+    assert row["team_a_id"] == "openfootball:team:" + expected[:24]
+
+
+@pytest.mark.parametrize("version", ["openfootball-staging-1.0", STAGING_VERSION_V2])
+def test_normalized_alias_recovers_from_empty_state_and_failed_staging_export(tmp_path, monkeypatch, version):
+    source = replace(SOURCE, team_aliases={" Research Cafe\u0301 ": "Reviewed Club"})
+    collector = OpenFootballCollector(tmp_path / "runtime", staging_version=version)
+    collector.workspace.mkdir()
+    collector.state_path.touch()
+    raw = _body(dict(MATCH, team1="Research Café"))
+    preview = collector.ingest_bytes(source, raw, observed_at=NOW, dry_run=True)
+    assert preview.changed == 1 and collector.state_path.read_bytes() == b""
+    assert collector.ingest_bytes(source, raw, observed_at=NOW).changed == 1
+    before = collector.state_path.read_bytes()
+    output = tmp_path / "exports" / "staging"
+
+    def fail(_table, destination, **_kwargs):
+        destination.write_bytes(b"incomplete parquet")
+        raise OSError("fixture export error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pq, "write_table", fail)
+        with pytest.raises(OSError, match="fixture export error"):
+            collector.export(output)
+    assert list(output.parent.iterdir()) == [] and collector.state_path.read_bytes() == before
+    reopened = OpenFootballCollector(collector.workspace, staging_version=version)
+    assert reopened.ingest_bytes(source, raw, observed_at=NOW + timedelta(minutes=1)).unchanged == 1
+    assert reopened.export(output)["matches"] == 1
+    research = tmp_path / "research"
+    assert publish_research(output, research, generated_at=NOW + timedelta(minutes=2))["matches"] == 1
+    [row] = _read(research / "matches.json")
+    assert row["team_a"] == "Research Café"
+    assert _read(research / "history.json") == [row]
+    assert _read(research / "sources.json")[0]["team_aliases"] == source.team_aliases

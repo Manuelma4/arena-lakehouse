@@ -1,47 +1,67 @@
 """Quota-aware free fixtures/results API adapters. Credentials never enter landing files."""
 
 import json
+import hashlib
 import os
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 from pydantic import ValidationError
 
 from .calendar import _business, _payload
-from .schema import MatchEvent, digest
+from .http_retry import retry_after_delay
+from .schema import MatchEvent, digest, is_provider_identity
+from .provider_rejections import RejectedProviderRow, RowRejection
 
 
 class ProviderError(RuntimeError):
     pass
 
 
+class ProviderRedirect(ProviderError):
+    def __init__(self, status_code: int):
+        super().__init__("Provider redirect refused")
+        self.status_code = status_code
+
+
+def _reject_provider_redirect(response: httpx.Response):
+    if response.is_redirect:
+        raise ProviderRedirect(response.status_code)
+
+
+def provider_client() -> httpx.Client:
+    # HTTPX can parse Location even when follow_redirects is disabled.
+    return httpx.Client(follow_redirects=False, event_hooks={"response": [_reject_provider_redirect]})
+
+
 def request_json(client, url, headers, params, attempts=3):
-    if not 1 <= attempts <= 5:
+    if type(attempts) is not int or not 1 <= attempts <= 5:
         raise ValueError("Provider attempts must be 1..5")
     for attempt in range(attempts):
         try:
-            response = client.get(url, headers=headers, params=params, timeout=30)
-        except (httpx.TimeoutException, httpx.NetworkError):
+            response = client.get(url, headers=headers, params=params, timeout=30, follow_redirects=False)
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
             if attempt + 1 == attempts:
                 raise ProviderError("Provider network outage; retry on the next poll") from None
             time.sleep(min(2 ** attempt, 30))
             continue
+        _reject_provider_redirect(response)
         if response.status_code in (401, 403):
             raise ProviderError("Provider authentication or plan access denied; check your free account")
         if response.status_code == 429 or response.status_code >= 500:
             if attempt + 1 == attempts:
                 raise ProviderError("Provider rate limit or temporary outage; retry on the next poll")
-            try:
-                delay = min(max(float(response.headers.get("Retry-After", 2 ** attempt)), 0), 30)
-            except ValueError:
-                delay = 2 ** attempt
-            time.sleep(delay)
+            time.sleep(retry_after_delay(response.headers.get("Retry-After"), 2 ** attempt, limit=30))
             continue
         response.raise_for_status()
-        return response.json()
+        try:
+            return response.json()
+        except ValueError:
+            raise ProviderError("Provider returned invalid JSON") from None
     raise ProviderError("Provider request failed")
 
 
@@ -51,12 +71,19 @@ def normalize_football(raw: dict, observed_at: datetime) -> dict | None:
                 "SUSPENDED": "postponed", "CANCELLED": "cancelled", "AWARDED": "finished"}
     if raw.get("status") not in statuses or not raw.get("homeTeam", {}).get("id") or not raw.get("awayTeam", {}).get("id"):
         return None
-    score = raw.get("score", {}).get("fullTime", {})
+    score = (raw.get("score") or {}).get("fullTime") or {}
     status = statuses[raw["status"]]
+    match_id = f"football-data:{raw['id']}"
+    team_a_id = f"football-data:{raw['homeTeam']['id']}"
+    team_b_id = f"football-data:{raw['awayTeam']['id']}"
+    if not all(is_provider_identity(value, "football-data") for value in (match_id, team_a_id, team_b_id)):
+        raise ValueError("Invalid canonical provider identity")
+    if status == "finished" and (score.get("home") is None or score.get("away") is None):
+        return None
     # No historical availability is fabricated: results become known at collection time.
-    return dict(match_id=f"football-data:{raw['id']}", provider="football-data", sport="football",
-                competition=raw["competition"]["name"], team_a_id=f"football-data:{raw['homeTeam']['id']}",
-                team_a=raw["homeTeam"]["name"], team_b_id=f"football-data:{raw['awayTeam']['id']}",
+    return dict(match_id=match_id, provider="football-data", sport="football",
+                competition=raw["competition"]["name"], team_a_id=team_a_id,
+                team_a=raw["homeTeam"]["name"], team_b_id=team_b_id,
                 team_b=raw["awayTeam"]["name"], start_time=raw["utcDate"],
                 observed_at=observed_at, completed_at=observed_at if status == "finished" else None,
                 status=status, score_a=score.get("home"), score_b=score.get("away"), best_of=1)
@@ -116,11 +143,24 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
     token = os.environ.get("FOOTBALL_DATA_TOKEN" if provider == "football-data" else "PANDASCORE_TOKEN")
     if not token:
         raise ProviderError(f"Set {'FOOTBALL_DATA_TOKEN' if provider == 'football-data' else 'PANDASCORE_TOKEN'} in .env")
-    owns_client = client is None
-    client = client or httpx.Client(follow_redirects=False)
-    now = clock or (lambda: datetime.now(timezone.utc))
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    except ValueError as error:
+        raise ProviderError("Saved provider cursor must be a JSON object") from error
+    if not isinstance(state, dict):
+        raise ProviderError("Saved provider cursor must be a JSON object")
+    clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def now():
+        value = clock()
+        if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Collection requires an aware clock")
+        return value
+
     requested_at = now()
-    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    owns_client = client is None
+    if owns_client:
+        client = provider_client()
     pending = dict(state)
     rows, unsupported, raw_archives = [], 0, []
 
@@ -132,27 +172,33 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
         directory = state_path.parent / "provider_raw" / provider / received_at.date().isoformat()
         directory.mkdir(parents=True, exist_ok=True)
         destination = directory / f"{uuid.uuid4().hex}.json"
-        destination.write_text(json.dumps(dict(provider=provider, endpoint=endpoint,
+        body = json.dumps(dict(provider=provider, endpoint=endpoint,
             requested_at=requested_at.isoformat(), observed_at=received_at.isoformat(), payload=payload),
-            ensure_ascii=False), encoding="utf-8")
+            ensure_ascii=False).encode("utf-8")
+        destination.write_bytes(body)
         raw_archives.append(str(destination))
+        return dict(provider=provider, endpoint=endpoint,
+                    archive_path=destination.relative_to(state_path.parent).as_posix(),
+                    archive_sha256=hashlib.sha256(body).hexdigest())
 
     try:
         if provider == "football-data":
             if not competition.isalnum() or len(competition) > 12:
                 raise ValueError("Invalid competition code")
             payload = request_json(client, f"https://api.football-data.org/v4/competitions/{competition}/matches",
-                                   {"X-Auth-Token": token}, {})
-            archive(payload, f"competitions/{competition}/matches")
-            raw_rows = payload.get("matches", [])
+                                   {"X-Auth-Token": token, "X-Unfold-Lineups": "true",
+                                    "X-Unfold-Goals": "true", "X-Unfold-Bookings": "true",
+                                    "X-Unfold-Subs": "true"}, {})
+            provenance = archive(payload, f"competitions/{competition}/matches")
+            raw_rows = [(raw, provenance, index) for index, raw in enumerate(payload.get("matches", []))]
         else:
             raw_rows = []
             for page in range(1, pages + 1):
                 for phase in ("past", "upcoming", "running"):
                     data = request_json(client, f"https://api.pandascore.co/valorant/matches/{phase}",
                                         {"Authorization": f"Bearer {token}"}, {"page": page, "per_page": 100})
-                    archive(data, f"valorant/matches/{phase}?page={page}&per_page=100")
-                    raw_rows.extend(data)
+                    provenance = archive(data, f"valorant/matches/{phase}?page={page}&per_page=100")
+                    raw_rows.extend((raw, provenance, index) for index, raw in enumerate(data))
                     time.sleep(0.4)
         # Complete calendar validation precedes any canonical candidate or
         # cursor revision. Conflicting phase variants are evidence to retain,
@@ -165,7 +211,7 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
         # recorded after the responses were received, never at request start.
         observed = now()
         normalizer = normalize_football if provider == "football-data" else normalize_valorant
-        for raw in raw_rows:
+        for raw, provenance, index in raw_rows:
             if provider == "pandascore" and f"pandascore:{raw['id']}" in conflicted:
                 unsupported += 1
                 continue
@@ -181,7 +227,11 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
             revision = previous["revision"] + 1 if previous else 1
             match.update(revision=revision, event_id=f"{match['match_id']}:{revision}:{content_hash}")
             # Validation failure aborts collection; the cursor is not advanced.
-            rows.append(MatchEvent.model_validate(match).row())
+            try:
+                validated = MatchEvent.model_validate(match).row()
+            except ValidationError:
+                raise RejectedProviderRow(RowRejection(**provenance, row_index=index)) from None
+            rows.append(validated)
             pending[match["match_id"]] = {"hash": content_hash, "revision": revision}
         return rows, dict(state=pending, unsupported=unsupported, returned=len(raw_rows), raw_archives=raw_archives)
     finally:
@@ -191,6 +241,7 @@ def collect(provider: str, state_path: Path, competition="PL", pages=1, client=N
 
 def commit_state(path: Path, state: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    with TemporaryDirectory(prefix=".cursor-", dir=path.parent) as stage:
+        temporary = Path(stage) / path.name
+        temporary.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)

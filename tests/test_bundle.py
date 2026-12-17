@@ -1,6 +1,7 @@
 import ast
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -20,3 +21,26 @@ def test_optional_bundle_is_manual_and_has_recoverable_dependencies():
     assert "source_volume_path" in bundle["variables"]
     for file in ("databricks/pipeline.py", "databricks/verify_gold.py"):
         ast.parse((root / file).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_bundle_receipt_cannot_replace_the_schema(tmp_path, monkeypatch, capsys, linked):
+    import runpy
+    from os import link
+
+    root = Path(__file__).resolve().parents[1]
+    schema = tmp_path / "schema.json"
+    original = b'{"type": "object"}\n'
+    schema.write_bytes(original)
+    report = tmp_path / "receipt.json" if linked else schema
+    if linked:
+        link(schema, report)
+    script = root / "scripts/validate_bundle.py"
+    monkeypatch.setattr("sys.argv", [str(script), "--schema", str(schema), "--report", str(report)])
+
+    with pytest.raises(SystemExit) as failure:
+        runpy.run_path(str(script), run_name="__main__")
+
+    assert failure.value.code == 2
+    assert "--report must not overwrite --schema" in capsys.readouterr().err
+    assert schema.read_bytes() == report.read_bytes() == original

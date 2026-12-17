@@ -21,7 +21,33 @@ module; the existing PandaScore free-fixtures adapter remains independent.
 
 ## Run
 
-From the repository root, with the project dependencies installed:
+From the repository root, with the project dependencies installed, start with
+an offline validation if you already have a saved OpenFootball source file.
+Use the catalogue identifier that matches those bytes. For example, place a
+saved Colombia 2025 response under the ignored `data/` directory:
+
+```bash
+(
+  set -eu
+  source_file="data/openfootball-input/colombia-primera-a-2025.json"
+  test -r "$source_file"
+  receipt_dir="$(mktemp -d data/openfootball-validation.XXXXXX)"
+  python -m arena_lakehouse.openfootball --workspace "$receipt_dir/staging" \
+    validate --source colombia-primera-a-2025 --file "$source_file" > "$receipt_dir/validation.json"
+  printf 'Offline receipt: %s\n' "$receipt_dir/validation.json"
+)
+```
+
+Check `dry_run: true`, the source ID and body checksum, and the accepted and
+quarantined counts in the receipt. A successful dry run may include quarantined
+rows. With an empty workspace, `changed` describes rows that would be written.
+There is no staging database, archive, poll or cursor written by `validate`.
+The receipt records a local check of the saved bytes.
+
+Use the network-backed commands only for a deliberate source collection. A
+`collect --dry-run` can make an HTTP request and consult existing cache state.
+It leaves the archive, revision history and cursor untouched. Choose a fresh
+output path for each immutable export.
 
 ```bash
 python -m arena_lakehouse.openfootball --workspace data/openfootball collect \
@@ -32,15 +58,14 @@ python -m arena_lakehouse.openfootball --workspace data/openfootball collect \
 
 python -m arena_lakehouse.openfootball --workspace data/openfootball export \
   --output data/openfootball-export-001
-
-python -m arena_lakehouse.openfootball validate \
-  --source colombia-primera-a-2025 --file data/saved-source.json
 ```
+
+Use a separate v2 workspace for the [pinned World Cup source](worldcup-research.md#run-and-verify).
 
 `validate` is offline and always dry; `collect --dry-run` requests/validates a
 source but creates no archive, revision, poll or cursor. Export destinations are
-immutable: choose a new directory for each export. These are module commands;
-the existing `arena-lakehouse` CLI has not been changed.
+immutable. Choose a new directory outside the collector's `raw/` archive for
+each export. These module commands are separate from the `arena-lakehouse` CLI.
 
 For isolated-worktree testing on Windows without reinstalling the shared environment:
 
@@ -70,14 +95,32 @@ Scores must be two nonnegative integers no greater than 50, with booleans reject
 Missing rounds/names, invalid dates/clocks, ambiguous identities, duplicate JSON
 keys and unsupported score shapes produce explicit quarantine evidence.
 
+## Resume a collector workspace
+
+A new source records normalized alias lookup when it can change a team ID.
+If an earlier workspace already contains that source without the matching
+policy marker, collection stops before fetching or archiving a body. Existing
+workspaces whose effective lookup is identical can resume. A second check in
+the write transaction protects the SQLite history if the source appeared after
+preflight. An archived body can remain unreferenced after a failed transaction.
+Inspect and export the old workspace separately, then choose a reviewed migration
+or a fresh workspace for the new collection. Use one collector version at a time
+per workspace. Public staging and research exports retain their existing formats.
+
 ## Identity, corrections and state
 
 Team identity hashes a configured namespace plus the exact normalized name or
-reviewed alias. Country namespaces are independent of season, preserving a team
+reviewed alias. Alias keys use the same trimming and Unicode NFC normalization
+as source names. Equivalent alias keys are rejected. Country namespaces are
+independent of season, preserving a team
 across seasons while separating identical names in different countries.
 Libertadores has its own namespace; cross-provider/tournament reconciliation is
 not implied. Unreviewed name changes can produce distinct derived identities;
 alias/namespace changes require an explicit migration or a new reviewed workspace.
+
+Before changing alias lookup in a retained workspace, review the
+[alias migration preflight](openfootball-alias-migration-preflight.md).
+
 
 Match identity hashes competition, season, round, ordered team IDs and occurrence.
 Date and score are excluded, so schedule/score corrections retain the match ID.
@@ -98,6 +141,10 @@ use one worker and let SQLite reject/retry a busy writer separately.
 Requests use a fixed repository, no token, no redirects, a 20-second timeout,
 1-second minimum interval per collector, and at most three attempts by default
 (configurable 1–5). Only network outages, 429 and 5xx retry; waits cap at 10 seconds.
+A supplied collection time must be a timezone-aware `datetime`. The collector
+validates it before fetching. Without an override, it timestamps the observation
+when the response is available.
+
 ETag conditional requests are preferred, with Last-Modified fallback. A 304
 requires a verified cached archive and emits only a poll audit; a repeated 200
 body still emits no duplicate revisions. Dry runs do not update validators.

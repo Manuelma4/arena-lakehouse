@@ -1,6 +1,7 @@
 """Small independent, explicitly derived expectations; no Spark runtime needed."""
 
 import hashlib
+import json
 from collections import Counter
 
 import pyarrow as pa
@@ -144,6 +145,29 @@ def test_real_provider_replay_retains_first_accepted_availability(tmp_path):
         assert accepted[0]["completed_at"] == "2025-01-01T02:00:00.000000Z"
 
 
+def test_failed_reference_export_can_retry_the_same_destination(tmp_path, monkeypatch):
+    destination = tmp_path / "references" / "new"
+    with ScaleOracle(tmp_path / "oracle.db", batch_rows=1) as oracle:
+        oracle.add([event()])
+        real_writer = pq.ParquetWriter
+
+        def writer(path, *args, **kwargs):
+            if path.name == "silver_matches.parquet":
+                assert (path.parent / "bronze_observations.parquet").is_file()
+                raise OSError("fixture disk write failed")
+            return real_writer(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pq, "ParquetWriter", writer)
+            with pytest.raises(OSError, match="fixture disk write failed"):
+                oracle.export_reference(destination)
+        assert not destination.exists()
+        assert list(destination.parent.iterdir()) == []
+        manifest = oracle.export_reference(destination)
+        assert manifest["complete"] is True
+        assert pq.read_table(destination / "bronze_observations.parquet").num_rows == 1
+
+
 def test_typed_empty_exports_and_bounded_row_groups(tmp_path):
     with ScaleOracle(tmp_path / "empty.db", batch_rows=2) as oracle:
         empty = oracle.export_reference(tmp_path / "empty")
@@ -257,6 +281,39 @@ def test_full_multiset_check_detects_same_count_duplicate_and_bounds_diagnostics
         assert oracle.last_report is report
 
 
+@pytest.mark.parametrize("field,value", [
+    ("rows", 2), ("rows", True), ("bytes", 0), ("file", "other.parquet"),
+])
+def test_reference_manifest_must_describe_the_checked_parquet(tmp_path, field, value):
+    with ScaleOracle(tmp_path / "oracle.db") as oracle:
+        oracle.add([event("one")])
+        directory = tmp_path / "reference"
+        manifest = oracle.export_reference(directory)
+        reader = TinyReader()
+        frames = {name: reader.parquet(str(directory / f"{name}.parquet")) for name in TABLE_SCHEMAS}
+        manifest["tables"]["silver_matches"][field] = value
+        (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="reference metadata.*silver_matches"):
+            oracle.verify_spark(frames, directory)
+
+
+@pytest.mark.parametrize("change", ["duplicate", "version", "tables", "root"])
+def test_reference_manifest_requires_unambiguous_versioned_tables(tmp_path, change):
+    with ScaleOracle(tmp_path / "oracle.db") as oracle:
+        directory = tmp_path / "reference"
+        manifest = oracle.export_reference(directory)
+        if change == "version":
+            manifest["oracle_version"] = "sqlite-scale-oracle-2.0"
+        elif change == "tables":
+            manifest["tables"] = list(TABLE_SCHEMAS)
+        body = json.dumps(manifest)
+        if change == "duplicate":
+            body = body.replace('"rows": 0', '"rows": 1, "rows": 0', 1)
+        (directory / "manifest.json").write_text("[]" if change == "root" else body)
+        with pytest.raises(ValueError, match="oracle reference"):
+            oracle.verify_spark({}, directory)
+
+
 def test_unchanged_replay_reuses_reference_but_still_compares_all_tables(tmp_path):
     with ScaleOracle(tmp_path / "oracle.db") as oracle:
         oracle.add([event("one")])
@@ -301,3 +358,29 @@ def test_invalid_resource_batch_bound_rejected_before_database_creation(tmp_path
     with pytest.raises(ValueError, match="batch_rows"):
         ScaleOracle(tmp_path / "must-not-exist.db", batch_rows=batch_rows)
     assert not (tmp_path / "must-not-exist.db").exists()
+
+
+def test_scale_oracle_closes_database_when_existing_schema_is_incompatible(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    database = tmp_path / "oracle.db"
+    connect = sqlite3.connect
+    with closing(connect(database)) as setup, setup:
+        setup.execute("CREATE TABLE ingest_totals (old_column TEXT)")
+    opened = []
+
+    def track(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        opened.append(db)
+        return db
+
+    monkeypatch.setattr("arena_lakehouse.scale_oracle.sqlite3.connect", track)
+    with pytest.raises(sqlite3.OperationalError, match="columns"):
+        ScaleOracle(database)
+
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
+    with closing(connect(database)) as db:
+        assert db.execute("PRAGMA table_info(ingest_totals)").fetchone()[1] == "old_column"

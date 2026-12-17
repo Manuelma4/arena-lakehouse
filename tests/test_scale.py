@@ -181,3 +181,92 @@ def test_large_python_oracle_run_rejected_before_workspace_writes(tmp_path):
     with pytest.raises(ValueError, match="limited to 10000"):
         run_scenario(root, tmp_path / "scenario")
     assert not (tmp_path / "scenario").exists()
+
+
+
+def test_failed_workload_generation_removes_only_its_incomplete_stage(tmp_path, monkeypatch):
+    from arena_lakehouse import scale
+
+    other = tmp_path / ".scale-build-other"
+    other.mkdir()
+    observations = scale.iter_observations
+
+    def incomplete(spec):
+        yield next(observations(spec))
+        raise OSError("generated stream interrupted")
+
+    monkeypatch.setattr(scale, "iter_observations", incomplete)
+    with pytest.raises(OSError, match="stream interrupted"):
+        write_workload(config(), tmp_path / "new")
+
+    assert list(tmp_path.iterdir()) == [other]
+    monkeypatch.setattr(scale, "iter_observations", observations)
+    manifest = write_workload(config(), tmp_path / "new")
+    assert validate_workload(tmp_path / "new") == manifest
+
+
+
+def test_workload_validation_checks_shards_against_the_first_manifest(tmp_path, monkeypatch):
+    from arena_lakehouse import scale
+
+    root = tmp_path / "workload"
+    write_workload(config(), root)
+    path = root / "manifest.json"
+    original = path.read_bytes()
+    spurious = json.loads(original)
+    shard = spurious["shards"][0]
+    shard["sha256"] = "0" * 64
+    spurious["files"][shard["path"]] = shard["sha256"]
+    del spurious["dataset_version"]
+    spurious["dataset_version"] = hashlib.sha256(canonical(spurious).encode()).hexdigest()[:16]
+    path.write_text(json.dumps(spurious), encoding="utf-8")
+    read_manifest = scale._manifest
+
+    def change_after_read(directory):
+        manifest, spec = read_manifest(directory)
+        path.write_bytes(original)
+        return manifest, spec
+
+    monkeypatch.setattr(scale, "_manifest", change_after_read)
+    with pytest.raises(ValueError, match="shard checksum"):
+        validate_workload(root)
+
+    monkeypatch.setattr(scale, "_manifest", read_manifest)
+    assert validate_workload(root) == json.loads(original)
+
+
+@pytest.mark.parametrize(('field', 'value', 'error'), [
+    ('config', None, 'Invalid workload config'),
+    ('config', {}, 'Invalid workload config'),
+    ('shards', [None, None, None], 'Invalid workload shard metadata'),
+])
+def test_bad_workload_metadata_reports_a_contract_error(tmp_path, field, value, error):
+    root = tmp_path / 'workload'
+    manifest = write_workload(config(), root)
+    manifest[field] = value
+    del manifest['dataset_version']
+    manifest['dataset_version'] = hashlib.sha256(canonical(manifest).encode()).hexdigest()[:16]
+    (root / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    with pytest.raises(ValueError, match=error):
+        validate_workload(root)
+
+
+def test_workload_manifest_must_be_a_file(tmp_path):
+    (tmp_path / 'manifest.json').mkdir()
+    with pytest.raises(ValueError, match='Invalid workload manifest'):
+        validate_workload(tmp_path)
+
+
+@pytest.mark.parametrize("old,new", [
+    ('"config":', '"config":{},"config":'),
+    ('"observations":100', '"observations":2,"observations":100'),
+])
+def test_manifest_rejects_repeated_members_before_batch_yield(tmp_path, old, new):
+    root = tmp_path / "workload"
+    write_workload(config(), root)
+    path = root / "manifest.json"
+    manifest = json.dumps(json.loads(path.read_text()), separators=(",", ":"))
+    assert old in manifest
+    path.write_text(manifest.replace(old, new, 1))
+    with pytest.raises(ValueError, match="Duplicate workload manifest key"):
+        next(iter_batches(root))

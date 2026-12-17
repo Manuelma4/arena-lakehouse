@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -149,33 +150,51 @@ def write_workload(config: WorkloadConfig, destination: Path):
         raise ValueError("Workload destination must be new; retain previous evidence")
     destination.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".scale-build-", dir=destination.parent))
-    (stage / "shards").mkdir()
-    files, shards, total = {}, [], 0
-    iterator = iter_observations(config)
-    while total < config.observations:
-        name = f"shards/{len(shards):06d}.jsonl"
-        checksum, rows, size = hashlib.sha256(), 0, 0
-        with (stage / name).open("wb") as handle:
-            for row in islice(iterator, config.shard_observations):
-                line = (canonical(row) + "\n").encode("utf-8")
-                handle.write(line)
-                checksum.update(line)
-                rows += 1
-                size += len(line)
-        files[name] = checksum.hexdigest()
-        shards.append(dict(path=name, observations=rows, bytes=size, sha256=files[name]))
-        total += rows
-    manifest = dict(workload_version=WORKLOAD_VERSION, config=asdict(config), files=files, shards=shards,
-                    received_observations=total, base_unique_observations=total, matches=total // 2,
-                    duplicate_observations=0, fault_observations=0, correction_observations=0,
-                    **_bounds(config),
-                    data_kind="synthetic", algorithm="integer-sha256-and-bounded-hash-sort-v1")
-    manifest["dataset_version"] = _hash(manifest)[:16]
-    _write_json(stage / "manifest.json", manifest)
+    try:
+        (stage / "shards").mkdir()
+        files, shards, total = {}, [], 0
+        iterator = iter_observations(config)
+        while total < config.observations:
+            name = f"shards/{len(shards):06d}.jsonl"
+            checksum, rows, size = hashlib.sha256(), 0, 0
+            with (stage / name).open("wb") as handle:
+                for row in islice(iterator, config.shard_observations):
+                    line = (canonical(row) + "\n").encode("utf-8")
+                    handle.write(line)
+                    checksum.update(line)
+                    rows += 1
+                    size += len(line)
+            if rows != min(config.shard_observations, config.observations - total):
+                raise ValueError("Workload generator ended before the expected observation count")
+            files[name] = checksum.hexdigest()
+            shards.append(dict(path=name, observations=rows, bytes=size, sha256=files[name]))
+            total += rows
+        manifest = dict(workload_version=WORKLOAD_VERSION, config=asdict(config), files=files, shards=shards,
+                        received_observations=total, base_unique_observations=total, matches=total // 2,
+                        duplicate_observations=0, fault_observations=0, correction_observations=0,
+                        **_bounds(config),
+                        data_kind="synthetic", algorithm="integer-sha256-and-bounded-hash-sort-v1")
+        manifest["dataset_version"] = _hash(manifest)[:16]
+        _write_json(stage / "manifest.json", manifest)
+    except BaseException as error:
+        try:
+            shutil.rmtree(stage)
+        except OSError as cleanup_error:
+            error.add_note(f"Could not remove incomplete workload stage: {cleanup_error}")
+        raise
     if destination.exists():
         raise ValueError("Workload destination appeared during generation; staging evidence retained")
     stage.replace(destination)
     return manifest
+
+
+def _manifest_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate workload manifest key")
+        fields[key] = value
+    return fields
 
 
 def _manifest(root):
@@ -183,12 +202,15 @@ def _manifest(root):
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Workload must be a regular directory")
     path = root / "manifest.json"
-    if path.is_symlink() or path.stat().st_size > 1_000_000:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
         raise ValueError("Invalid workload manifest")
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_manifest_fields)
     if not isinstance(manifest, dict) or manifest.get("workload_version") != WORKLOAD_VERSION:
         raise ValueError("Unsupported workload contract")
-    config = WorkloadConfig(**manifest["config"])
+    try:
+        config = WorkloadConfig(**manifest.get("config", {}))
+    except TypeError as error:
+        raise ValueError("Invalid workload config") from error
     identity = {k: v for k, v in manifest.items() if k != "dataset_version"}
     if manifest.get("dataset_version") != _hash(identity)[:16]:
         raise ValueError("Workload manifest identity mismatch")
@@ -199,7 +221,8 @@ def _manifest(root):
     for index, shard in enumerate(manifest["shards"]):
         name = f"shards/{index:06d}.jsonl"
         rows = min(config.shard_observations, config.observations - index * config.shard_observations)
-        if (set(shard) != {"path", "observations", "bytes", "sha256"} or shard["path"] != name
+        if (not isinstance(shard, dict) or set(shard) != {"path", "observations", "bytes", "sha256"}
+                or shard["path"] != name
                 or type(shard["observations"]) is not int or shard["observations"] != rows
                 or type(shard["bytes"]) is not int or not 1 <= shard["bytes"] <= rows * 8192
                 or not isinstance(shard["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", shard["sha256"])):
@@ -229,6 +252,10 @@ def iter_batches(root: Path):
     """Hash and parse a bounded shard before yielding any of its observations."""
     root = Path(root)
     manifest, _config = _manifest(root)
+    yield from _iter_manifest_batches(root, manifest)
+
+
+def _iter_manifest_batches(root, manifest):
     for shard in manifest["shards"]:
         path = root / shard["path"]
         if path.stat().st_size != shard["bytes"]:
@@ -253,9 +280,10 @@ def iter_batches(root: Path):
 
 def validate_workload(root: Path):
     """Verify all bytes, contracts and deterministic rows without a full dataset list."""
+    root = Path(root)
     manifest, config = _manifest(root)
     expected, total = iter_observations(config), 0
-    for batch in iter_batches(root):
+    for batch in _iter_manifest_batches(root, manifest):
         for row in batch:
             if row != next(expected):
                 raise ValueError("Workload row differs from its deterministic configuration")

@@ -1,14 +1,36 @@
 import argparse
 import json
 import time
+from contextlib import closing
 from pathlib import Path
 
 from dotenv import load_dotenv
+from pydantic import ValidationError
 
 from .connectors import collect, commit_state
 from .engine import Pipeline
 from .snapshot import export_snapshot
-from .synthetic import generate
+from .synthetic import MAX_MATCHES, MIN_MATCHES, generate
+
+
+def _demo_match_count(value: str) -> int:
+    count = int(value)
+    if not MIN_MATCHES <= count <= MAX_MATCHES:
+        raise argparse.ArgumentTypeError(f"matches must be between {MIN_MATCHES} and {MAX_MATCHES}")
+    return count
+
+
+def _observations(path, parser):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            for line_number, line in enumerate(stream, start=1):
+                if line.strip():
+                    try:
+                        yield json.loads(line)
+                    except json.JSONDecodeError:
+                        parser.error(f"Invalid JSON on line {line_number} of the observations file")
+    except (OSError, UnicodeDecodeError):
+        parser.error("Cannot read the observations file as UTF-8")
 
 
 def main():
@@ -17,7 +39,8 @@ def main():
     parser.add_argument("--workspace", type=Path, default=Path("data/demo"))
     sub = parser.add_subparsers(dest="command", required=True)
     demo = sub.add_parser("demo")
-    demo.add_argument("--matches", type=int, default=600)
+    demo.add_argument("--matches", type=_demo_match_count, default=600,
+                      help=f"Synthetic matches ({MIN_MATCHES:,}–{MAX_MATCHES:,})")
     demo.add_argument("--seed", type=int, default=42)
     demo.add_argument("--showcase", action="store_true", help="Three original competitions per sport")
     replay = sub.add_parser("replay")
@@ -39,19 +62,45 @@ def main():
             api.add_argument("--cycles", type=int, default=3)
             api.add_argument("--interval", type=int, default=300)
     args = parser.parse_args()
+    if args.command in ("collect", "poll") and not 1 <= args.pages <= 10:
+        parser.error("Use 1..10 pages")
+    if args.command == "poll" and (not 1 <= args.cycles <= 100 or args.interval < 30):
+        parser.error("Use 1..100 cycles and an interval of at least 30 seconds")
     if args.command == "benchmark":
         from .incremental import benchmark as run_benchmark
         run_benchmark(args.snapshot, args.workspace)
         return
-    pipeline = Pipeline(args.workspace)
+    if args.command in ("replay", "backfill"):
+        with closing(_observations(args.file, parser)) as observations:
+            if args.command == "backfill":
+                from .operations import bounded_window
+                try:
+                    records = bounded_window(observations, args.begin, args.end, args.max_events)
+                except ValidationError:
+                    parser.error("Backfill contains an observation that does not match the event schema")
+                except ValueError as error:
+                    parser.error(str(error))
+            else:
+                records = list(observations)
+        print(json.dumps(Pipeline(args.workspace).ingest(records), indent=2))
+        return
     if args.command == "demo":
         config_path = args.workspace / "demo-config.json"
         config = dict(matches=args.matches, seed=args.seed)
         if args.showcase:
             config["showcase"] = True
-        if config_path.exists() and json.loads(config_path.read_text(encoding="utf-8")) != config:
-            parser.error("This demo workspace has another seed/match configuration; use a fresh --workspace")
-        if not config_path.exists() and pipeline.events():
+        try:
+            saved_config = json.loads(config_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            config_exists = False
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            parser.error("Cannot read demo-config.json as UTF-8 JSON; use a fresh --workspace")
+        else:
+            config_exists = True
+            if saved_config != config:
+                parser.error("This demo workspace has another seed/match configuration; use a fresh --workspace")
+        pipeline = Pipeline(args.workspace)
+        if not config_exists and pipeline.events():
             candidate = generate(args.matches, args.seed, showcase=args.showcase)
             from .operations import validated_new_events
             try:
@@ -62,26 +111,27 @@ def main():
         config_path.write_text(json.dumps(config), encoding="utf-8")
         snapshot = export_snapshot(pipeline, args.workspace / "snapshots")
         print(json.dumps(dict(**result, snapshot_dir=str(snapshot.resolve())), indent=2))
-    elif args.command in ("replay", "backfill"):
-        records = [json.loads(line) for line in args.file.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if args.command == "backfill":
-            from .operations import bounded_window
-            records = bounded_window(records, args.begin, args.end, args.max_events)
-        print(json.dumps(pipeline.ingest(records), indent=2))
-    elif args.command == "export":
-        print(export_snapshot(pipeline, args.workspace / "snapshots").resolve())
+        return
+    if args.command == "export" and not (args.workspace / Pipeline.DB_FILENAME).is_file():
+        parser.error("Export requires an existing reference workspace with a successful ingest")
+    pipeline = Pipeline(args.workspace)
+    if args.command == "export":
+        try:
+            snapshot = export_snapshot(pipeline, args.workspace / "snapshots")
+        except ValueError as error:
+            parser.error(str(error))
+        print(snapshot.resolve())
     else:
         cycles = args.cycles if args.command == "poll" else 1
-        if not 1 <= cycles <= 100 or getattr(args, "interval", 300) < 30:
-            parser.error("Use 1..100 cycles and an interval of at least 30 seconds")
         for cycle in range(cycles):
             state_path = args.workspace / f"{args.provider}-cursor.json"
             events, meta = collect(args.provider, state_path, args.competition, args.pages)
             result = pipeline.ingest(events)
+            snapshot = export_snapshot(pipeline, args.workspace / "snapshots") if events else None
             commit_state(state_path, meta["state"])
             print(json.dumps(dict(**result, source_records=meta["returned"], unsupported=meta["unsupported"])))
-            if events:
-                print(export_snapshot(pipeline, args.workspace / "snapshots").resolve())
+            if snapshot is not None:
+                print(snapshot.resolve())
             if cycle + 1 < cycles:
                 time.sleep(args.interval)
 

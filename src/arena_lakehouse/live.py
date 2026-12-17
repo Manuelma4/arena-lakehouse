@@ -14,34 +14,27 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import httpx
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
-from .connectors import ProviderError, collect, commit_state
+from .connectors import ProviderError, ProviderRedirect, collect, commit_state, provider_client
+from .provider_rejections import RejectedProviderRow, RowRejection
 from .calendar import publish_calendar
+from .provider_policy import ERROR_CODES, PROVIDERS
 from .engine import Pipeline
 from .schema import digest
 from .snapshot import export_snapshot
 from .provider_publication import (
-    MAX_INTENT_BYTES, PublicationError, archive_references,
+    MAX_INTENT_BYTES, PublicationError, archive_references, atomic_json,
     canonical, checked, commit_selection, current_publication, describe_calendar,
     describe_canonical, parse_json, read_bytes, safe, sha256, validate_intent, Intent,
 )
 
 STATUS_VERSION = "arena-live-status-1.0"
-PROVIDERS = {
-    "football-data": dict(token="FOOTBALL_DATA_TOKEN", host="api.football-data.org", limit=10, window=60),
-    "pandascore": dict(token="PANDASCORE_TOKEN", host="api.pandascore.co", limit=1000, window=3600),
-}
-ERROR_CODES = frozenset({
-    "awaiting_credentials", "quota_exhausted", "authentication_denied", "provider_rate_limited",
-    "provider_unavailable", "provider_http_error", "network_error", "network_timeout",
-    "invalid_provider_payload", "ingest_failed", "publication_failed", "cursor_commit_failed",
-    "worker_interrupted", "clock_regression", "invalid_endpoint", "worker_error",
-})
 
 
 def _utc(value):
@@ -52,17 +45,6 @@ def _utc(value):
 
 def _now():
     return datetime.now(timezone.utc)
-
-
-def _atomic_json(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps(value, indent=2, allow_nan=False, ensure_ascii=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    temporary.replace(path)
 
 
 class LiveFailure(RuntimeError):
@@ -102,6 +84,8 @@ class LiveConfig:
                            for code in self.competitions)):
                 raise ValueError("competitions must be a unique tuple of 1..10 football competition codes")
             per_poll = len(self.competitions)
+            if self.request_limit is not None and per_poll > self.request_limit:
+                raise ValueError(f"Configured request budget is too small: one poll requires {per_poll} requests")
             # Reject an intrinsically unsafe steady-state cadence before any
             # writes. Retries still use the durable quota and may defer a poll.
             if per_poll * ((60 + self.interval - 1) // self.interval) > PROVIDERS[self.provider]["limit"]:
@@ -162,6 +146,17 @@ class LiveLedger:
                 CREATE TABLE IF NOT EXISTS publication_intents(poll_id INTEGER PRIMARY KEY,
                   payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL, phase TEXT NOT NULL,
                   FOREIGN KEY(poll_id) REFERENCES polls(id));
+                CREATE TABLE IF NOT EXISTS rejected_provider_rows(poll_id INTEGER PRIMARY KEY,
+                  recorded_at TEXT NOT NULL, provider TEXT NOT NULL, endpoint TEXT NOT NULL,
+                  archive_path TEXT NOT NULL, archive_sha256 TEXT NOT NULL,
+                  row_index INTEGER NOT NULL, category TEXT NOT NULL,
+                  FOREIGN KEY(poll_id) REFERENCES polls(id));
+                CREATE TRIGGER IF NOT EXISTS immutable_rejected_provider_rows_update
+                  BEFORE UPDATE ON rejected_provider_rows BEGIN
+                  SELECT RAISE(ABORT, 'Provider row rejections are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS immutable_rejected_provider_rows_delete
+                  BEFORE DELETE ON rejected_provider_rows BEGIN
+                  SELECT RAISE(ABORT, 'Provider row rejections are immutable'); END;
             """)
             expected = json.dumps(dict(provider=config.provider, source_scope=config.source_scope),
                                   sort_keys=True)
@@ -248,12 +243,30 @@ class LiveLedger:
                        "WHERE status='polling'", (now,))
 
     def finish(self, poll_id, now, status, error=None, *, source_rows=0, changed_rows=0, unsupported_rows=0,
-               snapshot=None, snapshot_changed=False):
+               snapshot=None, snapshot_changed=False, rejection=None):
+        if rejection is not None and (not isinstance(rejection, RowRejection)
+                or rejection.provider != self.config.provider or status != "failed"
+                or error != "invalid_provider_payload"):
+            raise ValueError("Invalid provider row rejection context")
         with closing(self.connect()) as db, db:
-            db.execute("UPDATE polls SET finished_at=?,status=?,error_code=?,source_rows=?,changed_rows=?,"
+            changed = db.execute("UPDATE polls SET finished_at=?,status=?,error_code=?,source_rows=?,changed_rows=?,"
                        "unsupported_rows=?,snapshot=?,snapshot_changed=? WHERE id=? AND status!='succeeded'",
                        (now, status, error, source_rows, changed_rows, unsupported_rows, snapshot,
-                        int(snapshot_changed), poll_id))
+                        int(snapshot_changed), poll_id)).rowcount
+            if rejection is not None:
+                if changed != 1:
+                    raise ValueError("Missing failed provider poll")
+                db.execute("INSERT INTO rejected_provider_rows "
+                    "(poll_id,recorded_at,provider,endpoint,archive_path,archive_sha256,row_index,category) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (poll_id, now, rejection.provider, rejection.endpoint, rejection.archive_path,
+                     rejection.archive_sha256, rejection.row_index, rejection.category))
+
+    def rejected_row(self, poll_id):
+        """Private audit lookup; does not alter the public live-status contract."""
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT * FROM rejected_provider_rows WHERE poll_id=?", (poll_id,)).fetchone()
+        return dict(row) if row else None
 
     def budget(self, now):
         config = PROVIDERS[self.config.provider]
@@ -309,15 +322,16 @@ class BudgetClient:
             raise LiveFailure("invalid_endpoint")
         request_id = self.ledger.reserve(self.poll_id, _utc(self.clock()))
         self.last_error_code = None
+        kwargs["follow_redirects"] = False
         try:
-            response = self.client.get(url, follow_redirects=False, **kwargs)
+            response = self.client.get(url, **kwargs)
+        except ProviderRedirect as error:
+            self.last_error_code = "provider_http_error"
+            self.ledger.request_result(request_id, status_code=error.status_code, error=self.last_error_code)
+            raise
         except httpx.TransportError as error:
             self.last_error_code = "network_timeout" if isinstance(error, httpx.TimeoutException) else "network_error"
             self.ledger.request_result(request_id, error=self.last_error_code)
-            # RemoteProtocolError is transient but is outside the existing
-            # connector's NetworkError hierarchy. Convert without exception text.
-            if isinstance(error, httpx.RemoteProtocolError):
-                raise httpx.NetworkError("Provider transport failure") from None
             raise
         code = response.status_code
         if code in (401, 403):
@@ -326,7 +340,7 @@ class BudgetClient:
             self.last_error_code = "provider_rate_limited"
         elif code >= 500:
             self.last_error_code = "provider_unavailable"
-        elif code >= 400:
+        elif code >= 400 or response.is_redirect:
             self.last_error_code = "provider_http_error"
         self.ledger.request_result(request_id, status_code=code, error=self.last_error_code)
         return response
@@ -358,6 +372,7 @@ class LiveWorker:
                   "failed": "degraded", "interrupted": "degraded"}.get(poll_status, poll_status)
         return dict(schema_version=STATUS_VERSION, provider=self.config.provider, data_kind="api", status=status,
             source_scope=self.config.source_scope,
+            poll_id=last["id"] if last else None,
             last_attempt_at=last["started_at"] if last else None,
             last_success_at=success["finished_at"] if success else None,
             last_change_at=summary["last_change_at"], poll_interval_seconds=self.config.interval,
@@ -372,7 +387,7 @@ class LiveWorker:
 
     def _publish_status(self, now):
         status = self._status(now)
-        _atomic_json(self.snapshots / "LIVE_STATUS.json", status)
+        atomic_json(self.snapshots / "LIVE_STATUS.json", status)
         return status
 
     def _candidate_snapshot(self):
@@ -405,12 +420,13 @@ class LiveWorker:
             if selection[role] is not None:
                 target = directory / pointer
                 safe(target)
-                temporary = target.with_suffix(".tmp")
-                with temporary.open("w", encoding="ascii", newline="\n") as handle:
-                    handle.write(selection[role]["basename"] + "\n")
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                temporary.replace(target)
+                with TemporaryDirectory(dir=target.parent, prefix=f".{target.name}-") as staging:
+                    temporary = Path(staging) / target.name
+                    with temporary.open("w", encoding="ascii", newline="\n") as handle:
+                        handle.write(selection[role]["basename"] + "\n")
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    temporary.replace(target)
 
     def _finish_prepared(self, row):
         intent = validate_intent(self.root, row["intent"], now=self.clock(), started_at=row["started_at"])
@@ -456,6 +472,21 @@ class LiveWorker:
             self._legacy_pointers(selected)
             status = self._publish_status(_utc(self.clock()))
             self.ledger.acknowledge_publication(poll_id)
+            # Optional display facts have their own checksum and exact source
+            # publication pin. A failure cannot replace or invalidate scores.
+            try:
+                from .match_insights import publish
+                publish(self.root, selected, [self.root / ref["path"] for ref in intent["archives"]],
+                        started_at=row["started_at"], generated_at=self.clock())
+            except (PublicationError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                pass
+            if self.config.provider == "football-data":
+                try:
+                    from .forecast_context import publish as publish_forecast_context
+                    publish_forecast_context(self.root, selected, [self.root / ref["path"] for ref in intent["archives"]],
+                        started_at=row["started_at"], generated_at=self.clock())
+                except (PublicationError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    pass
             return status
         except Exception:
             raise LiveFailure("publication_failed") from None
@@ -483,7 +514,8 @@ class LiveWorker:
             if not os.environ.get(PROVIDERS[self.config.provider]["token"]):
                 self.ledger.finish(poll_id, _utc(self.clock()), "awaiting_credentials", "awaiting_credentials")
                 return self._publish_status(_utc(self.clock()))
-            owned, client = self.client is None, self.client or httpx.Client(follow_redirects=False)
+            owned = self.client is None
+            client = provider_client() if owned else self.client
             budget_client = BudgetClient(client, self.ledger, poll_id, self.clock)
             phase, meta, changed = "collect", {}, 0
             try:
@@ -560,7 +592,8 @@ class LiveWorker:
                 self.ledger.finish(poll_id, _utc(self.clock()),
                     "quota_limited" if code == "quota_exhausted" else "failed", code,
                     source_rows=meta.get("returned", 0), changed_rows=changed,
-                    unsupported_rows=meta.get("unsupported", 0))
+                    unsupported_rows=meta.get("unsupported", 0),
+                    rejection=error.rejection if isinstance(error, RejectedProviderRow) else None)
             finally:
                 if owned:
                     client.close()

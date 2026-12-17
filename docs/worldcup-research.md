@@ -30,7 +30,8 @@ Completion time is always unknown. The first collection of a result today does n
 
 ## Explicit version handling
 
-Existing `openfootball-staging-1.0` and `openfootball-research-1.0` packages remain supported with their exact field sets, schemas and source serialization. Default collection remains v1. Old SQLite stores without version metadata are treated as v1. A collector configured for the other version refuses that workspace before writes; stores and old fixtures are not migrated implicitly.
+Existing `openfootball-staging-1.0` and `openfootball-research-1.0` packages remain supported with their exact field sets, schemas and source serialization. Default collection remains v1. An empty `staging.sqlite` file can be initialized with either version on first ingestion.
+Existing schemas without version metadata are treated as v1. A collector configured for the other version refuses that workspace before writes; stores and old fixtures are not migrated implicitly.
 
 V2 uses `openfootball-staging-2.0` and `openfootball-research-2.0` in a new workspace. Catalogue version 2.0 adds the source below and retains the previous nine definitions. V1 club source fingerprints omit the new default repository/type keys exactly as before. Replaying clubs into v2 preserves team IDs and ordinary match IDs; versioned event content changes because the row contract changes. Original body checksums are preserved.
 

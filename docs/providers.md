@@ -82,7 +82,29 @@ adapter, subject to actual account coverage. Fixtures/results are enough for
 event research, but do not establish round/player telemetry or exhaustive
 coverage of every community tournament listed by VLR.
 
+## Retry timing
+
+The football-data.org and PandaScore adapters retry rate limits and temporary
+server errors. The attempt limit must be an integer from one to five.
+The delay accepts a numeric value or HTTP-date in `Retry-After` and is capped
+at 30 seconds. Missing,
+unparseable or non-finite values use the exponential backoff. A past date
+allows the next attempt immediately. OpenFootball uses the same header parsing
+with a ten-second cap. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)
+
 ## Streaming and redistribution
+
+Authenticated requests disable redirect following. Clients created by the
+collector or worker reject 3xx responses before HTTPX parses the Location
+header. The worker records one failed attempt with the HTTP status. With a
+caller-supplied client, HTTPX can raise a protocol error for a malformed
+Location before exposing the response. Such failures use the bounded network
+retry policy at the original provider endpoint. In a single-scope football
+poll, a rejected redirect leaves the last successful snapshot selection, cursor
+and existing raw archive intact. The request ledger and live status record
+the failed attempts. A malformed match or team ID in an otherwise eligible
+football response fails collection before canonical ingest or cursor updates.
+The response remains in the private raw archive for diagnosis.
 
 The free route polls observations and replays changes through file streaming.
 It does not manufacture play-by-play, kills, rounds, xG or player telemetry.

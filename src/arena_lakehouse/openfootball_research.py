@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import uuid
@@ -16,7 +17,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from .openfootball import (
-    LICENSE_URL, STAGING_VERSION, STAGING_VERSION_V2, WORLD_CUP_SHA256, Source, _name,
+    LICENSE_URL, STAGING_VERSION, STAGING_VERSION_V2, PINNED_NATIONAL_SOURCES, Source, _name,
     _PARQUET_FIELDS, _PARQUET_FIELDS_V2, load_sources, parquet_schema, parse_payload,
 )
 
@@ -62,10 +63,21 @@ def _object(pairs):
     return result
 
 
+def _nonfinite_json(_):
+    raise ValueError("Nonfinite JSON")
+
+
+def _finite_json_float(value):
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        _nonfinite_json(value)
+    return parsed
+
+
 def _decode(body):
     try:
         return json.loads(body.decode("utf-8"), object_pairs_hook=_object,
-                          parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite JSON")))
+                          parse_constant=_nonfinite_json, parse_float=_finite_json_float)
     except (UnicodeError, ValueError, RecursionError) as error:
         raise ResearchValidationError("Invalid UTF-8/JSON payload") from error
 
@@ -81,10 +93,13 @@ def _timestamp(value, label):
     return parsed.astimezone(timezone.utc)
 
 
-def _utc(value):
+def _utc(value, label="generated_at"):
     _require(isinstance(value, datetime) and value.tzinfo is not None and value.utcoffset() is not None,
-             "generated_at must be timezone-aware")
-    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+             f"{label} must be timezone-aware")
+    try:
+        return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    except OverflowError as error:
+        raise ResearchValidationError(f"{label} cannot be represented in UTC") from error
 
 
 def _integer(value, label, low=0, high=None):
@@ -107,21 +122,29 @@ class ValidatedStaging:
     as_of: str
 
 
-def _trusted_worldcup_rows(sources, staging_version):
-    pinned = [source for source in sources.values() if source.repository == "worldcup.json"]
-    if not pinned:
-        return {}
-    body = resource_files("arena_lakehouse").joinpath("resources/worldcup_2026.json").read_bytes()
-    _require(_sha(body) == WORLD_CUP_SHA256, "Bundled trusted World Cup source checksum differs")
+def _trusted_national_rows(sources, staging_version):
     trusted = {}
-    for source in pinned:
+    for source in sources.values():
+        pinned = PINNED_NATIONAL_SOURCES.get(source.repository)
+        if pinned is None:
+            continue
+        body = resource_files("arena_lakehouse").joinpath("resources", pinned[3]).read_bytes()
+        _require(_sha(body) == pinned[2], "Bundled trusted national source checksum differs")
         parsed = parse_payload(body, source, datetime(1970, 1, 1, tzinfo=timezone.utc), staging_version=staging_version)
-        _require(not parsed.quarantine and len(parsed.rows) == 104, "Trusted World Cup parser coverage differs")
+        _require(not parsed.quarantine and len(parsed.rows) == pinned[4], "Trusted national parser coverage differs")
         trusted.update({row["match_id"]: row for row in parsed.rows})
     return trusted
 
 
-def _validate_row(row, sources, staging_version=STAGING_VERSION, trusted_worldcup=None):
+def _alias_maps(source):
+    literal = {key: _name(value, "alias") for key, value in (source.team_aliases or {}).items()}
+    normalized = {_name(key, "alias"): value for key, value in literal.items()}
+    if len(normalized) == len(literal) and normalized != literal:
+        return literal, normalized
+    return (literal,)
+
+
+def _validate_row(row, sources, alias_maps, staging_version=STAGING_VERSION, trusted_national=None):
     v2 = staging_version == STAGING_VERSION_V2
     fields = _PARQUET_FIELDS_V2 if v2 else _PARQUET_FIELDS
     _require(isinstance(row, dict) and set(row) == set(fields), "Staging row fields differ from contract")
@@ -143,8 +166,9 @@ def _validate_row(row, sources, staging_version=STAGING_VERSION, trusted_worldcu
     _require(row["source_ref"] == source.source_ref and row["source_url"] == source.url,
              "Row URL/ref is outside the fixed source allowlist")
     _require(re.fullmatch(r"[0-9a-f]{64}", row["source_sha256"]) is not None, "Invalid raw source checksum")
-    _require(source.repository != "worldcup.json" or row["source_sha256"] == WORLD_CUP_SHA256,
-             "Pinned World Cup row checksum differs from reviewed source")
+    pinned = PINNED_NATIONAL_SOURCES.get(source.repository)
+    _require(pinned is None or row["source_sha256"] == pinned[2],
+             "Pinned national row checksum differs from reviewed source")
     _require(row["timezone"] is row["completed_at"] is None,
              "Staging must not infer UTC timezone/completion")
     _require(re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["source_date"]) is not None, "Invalid source calendar date")
@@ -158,9 +182,9 @@ def _validate_row(row, sources, staging_version=STAGING_VERSION, trusted_worldcu
     offset = row["utc_offset_minutes"] if v2 else None
     if offset is not None:
         _integer(offset, "UTC offset minutes", -840, 840)
-        _require(local is not None and source.repository == "worldcup.json", "Offset lacks a supported source clock")
+        _require(local is not None and source.repository in {"worldcup.json", "copa-america"}, "Offset lacks a supported source clock")
         expected_start = _utc(datetime.fromisoformat(row["source_date"] + "T" + local).replace(
-            tzinfo=timezone(timedelta(minutes=offset))))
+            tzinfo=timezone(timedelta(minutes=offset))), "UTC kickoff")
         _require(row["start_time"] == expected_start, "UTC kickoff differs from explicit source offset")
     else:
         _require(row["start_time"] is None, "Staging must not infer UTC kickoff")
@@ -189,12 +213,15 @@ def _validate_row(row, sources, staging_version=STAGING_VERSION, trusted_worldcu
     _require(row["identity_basis"] == ("competition-season-source-match-number" if number is not None
                                        else "competition-season-round-ordered-teams-occurrence")
              and row["availability_basis"] == "first_collected_revision", "Unsupported identity/availability basis")
-    aliases = source.team_aliases or {}
-    for side in ("a", "b"):
-        name = row[f"team_{side}"]
+    teams = [(row[f"team_{side}"], row[f"team_{side}_id"]) for side in ("a", "b")]
+    for name, _ in teams:
         _require(name.strip() == name and 0 < len(name) <= 200, "Invalid team name")
-        expected = "openfootball:team:" + _sha([source.team_namespace, _name(aliases.get(name, name), "alias")])[:24]
-        _require(row[f"team_{side}_id"] == expected, "Team identity does not match source namespace/name mapping")
+    remaining = tuple(aliases for aliases in alias_maps[source.source_id] if all(
+        ident == "openfootball:team:" + _sha([source.team_namespace, _name(aliases.get(name, name), "alias")])[:24]
+        for name, ident in teams
+    ))
+    _require(bool(remaining), "Team identity does not match source namespace/name mapping")
+    alias_maps[source.source_id] = remaining
     _require(row["team_a_id"] != row["team_b_id"], "Match opponents share one identity")
     _integer(row["occurrence"], "occurrence", 1, 100)
     _require(row["round"].strip() == row["round"] and len(row["round"]) <= 200, "Invalid round")
@@ -222,13 +249,21 @@ def _validate_row(row, sources, staging_version=STAGING_VERSION, trusted_worldcu
     excluded = {"observed_at", "source_sha256", "source_url", "license", "license_url", "revision", "event_id"}
     content_hash = _sha({k: v for k, v in row.items() if k not in excluded})
     _require(row["event_id"] == f"{row['match_id']}:{row['revision']}:{content_hash[:16]}", "Invalid event content identity")
-    if source.repository == "worldcup.json":
-        trusted = (trusted_worldcup or {}).get(row["match_id"])
+    if source.repository in PINNED_NATIONAL_SOURCES:
+        trusted = (trusted_national or {}).get(row["match_id"])
         _require(trusted is not None and
                  {k: v for k, v in row.items() if k not in {"observed_at", "revision", "event_id"}} ==
                  {k: v for k, v in trusted.items() if k != "observed_at"},
-                 "World Cup business fields differ from bundled trusted source")
+                 "Pinned national business fields differ from bundled trusted source")
     return observed, content_hash
+
+
+def _read_staging_file(path: Path, remaining: int) -> bytes:
+    limit = min(MAX_FILE_BYTES, remaining)
+    with path.open("rb") as stream:
+        body = stream.read(limit + 1)
+    _require(len(body) <= limit, "Staging file changed beyond byte bounds")
+    return body
 
 
 def validate_staging(staging: Path) -> ValidatedStaging:
@@ -240,7 +275,7 @@ def validate_staging(staging: Path) -> ValidatedStaging:
     _require(all(p.is_file() and not p.is_symlink() for p in entries), "Staging files must be regular, without symlinks")
     _require(all(p.stat().st_size <= MAX_FILE_BYTES for p in entries)
              and sum(p.stat().st_size for p in entries) <= MAX_PACKAGE_BYTES, "Staging package exceeds byte bounds")
-    manifest_bytes = (staging / "manifest.json").read_bytes()
+    manifest_bytes = _read_staging_file(staging / "manifest.json", MAX_PACKAGE_BYTES)
     manifest = _decode(manifest_bytes)
     _require(isinstance(manifest, dict), "Staging manifest must be an object")
     staging_version = manifest.get("staging_version")
@@ -250,21 +285,21 @@ def validate_staging(staging: Path) -> ValidatedStaging:
              "Unsupported staging manifest/version/provider")
     _require(manifest.get("license") == "CC0-1.0" and manifest.get("license_url") == LICENSE_URL,
              "Staging license differs from CC0")
-    _timestamp(manifest.get("generated_at"), "staging generation")
+    generated_at = _timestamp(manifest.get("generated_at"), "staging generation")
     files = manifest.get("files")
     _require(isinstance(files, dict) and set(files) == STAGING_FILES, "Staging hash inventory differs from contract")
     verified_bytes = {}
+    remaining = MAX_PACKAGE_BYTES - len(manifest_bytes)
     for name, checksum in files.items():
         _require(isinstance(checksum, str) and re.fullmatch(r"[0-9a-f]{64}", checksum) is not None,
                  "Invalid staging checksum declaration")
-        body = (staging / name).read_bytes()
-        _require(len(body) <= MAX_FILE_BYTES, "Staging file changed beyond byte bounds")
+        body = _read_staging_file(staging / name, remaining)
+        remaining -= len(body)
         _require(_sha(body) == checksum, f"Staging checksum mismatch: {name}")
         verified_bytes[name] = body
-    _require(sum(len(body) for body in verified_bytes.values()) <= MAX_PACKAGE_BYTES, "Staging byte bounds changed")
     values = {name: _decode(verified_bytes[f"{name}.json"]) for name in
               ("matches", "history", "sources", "quarantine", "polls")}
-    bounds = dict(BOUNDS, sources=10) if staging_version == STAGING_VERSION_V2 else BOUNDS
+    bounds = dict(BOUNDS, sources=12) if staging_version == STAGING_VERSION_V2 else BOUNDS
     for name, rows in values.items():
         _require(isinstance(rows, list), f"{name} must be an array")
         bound = bounds[{"history": "revisions", "quarantine": "quarantine_rows"}.get(name, name)]
@@ -274,11 +309,15 @@ def validate_staging(staging: Path) -> ValidatedStaging:
         _integer(manifest.get(count), count, 0, bounds[count])
         _require(manifest[count] == len(values[name]), f"Manifest {count} count differs from actual rows")
     for name in ("matches", "history"):
-        parquet = pq.ParquetFile(pa.BufferReader(verified_bytes[f"{name}.parquet"]))
-        _require(parquet.metadata.num_rows == len(values[name]) and
-                 parquet.schema_arrow.equals(_schema(staging_version=staging_version)),
-                 f"{name} Parquet schema/count differs from contract")
-        _require(parquet.read().to_pylist() == values[name], f"{name} JSON/Parquet parity failed")
+        try:
+            parquet = pq.ParquetFile(pa.BufferReader(verified_bytes[f"{name}.parquet"]))
+            _require(parquet.metadata.num_rows == len(values[name]) and
+                     parquet.schema_arrow.equals(_schema(staging_version=staging_version)),
+                     f"{name} Parquet schema/count differs from contract")
+            rows = parquet.read().to_pylist()
+        except (pa.ArrowException, OSError) as error:
+            raise ResearchValidationError(f"Cannot read {name} staging Parquet") from error
+        _require(rows == values[name], f"{name} JSON/Parquet parity failed")
     catalogue = load_sources(resource_files("arena_lakehouse").joinpath("resources/openfootball_sources.json"))
     sources, scopes = {}, set()
     for raw in values["sources"]:
@@ -292,20 +331,21 @@ def validate_staging(staging: Path) -> ValidatedStaging:
                  ("competition_id", "season", "path", "name", "region", "team_namespace", "repository", "team_type")),
                  "Source is outside the fixed OpenFootball catalogue allowlist")
         _require(staging_version != STAGING_VERSION or source.repository == "football.json",
-                 "V1 cannot contain the World Cup repository")
+                 "V1 cannot contain national tournament repositories")
         if staging_version == STAGING_VERSION_V2:
             _require("repository" in raw and "team_type" in raw, "V2 source catalogue lacks explicit repository/team type")
-        if source.repository == "worldcup.json":
+        if source.repository in PINNED_NATIONAL_SOURCES:
             _require(source.source_ref == expected.source_ref and source.team_aliases == expected.team_aliases,
-                     "Pinned World Cup source ref/aliases differ from reviewed catalogue")
+                     "Pinned national source ref/aliases differ from reviewed catalogue")
         scope = (source.competition_id, source.season)
         _require(source.source_id not in sources and scope not in scopes, "Duplicate source/scope")
         sources[source.source_id] = source
         scopes.add(scope)
     _require(bool(sources) and bool(values["polls"]), "Research requires a source and a successful observed poll")
-    trusted_worldcup = _trusted_worldcup_rows(sources, staging_version)
+    alias_maps = {ident: _alias_maps(source) for ident, source in sources.items()}
+    trusted_national = _trusted_national_rows(sources, staging_version)
     poll_ids, observations, poll_sources, changes, times = set(), Counter(), set(), 0, []
-    quarantine_polls, quarantine_counts, known_archives, last_observed = set(), Counter(), set(), {}
+    quarantine_polls, quarantine_counts, current_archives, last_observed = set(), Counter(), {}, {}
     _require(all(isinstance(p, dict) and type(p.get("poll_id")) is int for p in values["polls"]), "Invalid poll IDs")
     for poll in sorted(values["polls"], key=lambda row: row["poll_id"]):
         _require(isinstance(poll, dict) and set(poll) ==
@@ -320,8 +360,9 @@ def validate_staging(staging: Path) -> ValidatedStaging:
                  "Invalid successful poll status")
         _require(isinstance(poll["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", poll["sha256"]) is not None,
                  "Invalid poll source checksum")
-        _require(sources[poll["source_id"]].repository != "worldcup.json" or poll["sha256"] == WORLD_CUP_SHA256,
-                 "Pinned World Cup poll checksum differs from reviewed source")
+        pinned = PINNED_NATIONAL_SOURCES.get(sources[poll["source_id"]].repository)
+        _require(pinned is None or poll["sha256"] == pinned[2],
+                 "Pinned national poll checksum differs from reviewed source")
         instant = _timestamp(poll["observed_at"], "poll observation")
         _require(poll["source_id"] not in last_observed or last_observed[poll["source_id"]] <= instant,
                  "Source poll availability moves backwards")
@@ -330,11 +371,13 @@ def validate_staging(staging: Path) -> ValidatedStaging:
         _integer(poll["quarantined"], "poll quarantined", 0, 10_000)
         _require(poll["status"] != "not_modified" or poll["changed"] == poll["quarantined"] == 0,
                  "304 audit must not fabricate changes/quarantine")
-        archive_key = (poll["source_id"], poll["sha256"])
-        _require(poll["status"] != "not_modified" or archive_key in known_archives,
-                 "304 poll lacks a previously collected body checksum")
+        source_id = poll["source_id"]
         if poll["status"] == "collected":
-            known_archives.add(archive_key)
+            current_archives[source_id] = poll["sha256"]
+        else:
+            _require(source_id in current_archives, "304 poll lacks a previously collected body checksum")
+            _require(poll["sha256"] == current_archives[source_id],
+                     "304 poll does not reference the current source archive")
         if poll["quarantined"]:
             quarantine_polls.add((poll["source_id"], poll["observed_at"], poll["sha256"]))
             quarantine_counts[(poll["source_id"], poll["observed_at"], poll["sha256"])] += poll["quarantined"]
@@ -345,9 +388,10 @@ def validate_staging(staging: Path) -> ValidatedStaging:
     _require(poll_sources == set(sources), "Source lacks a successful poll audit")
     _require(changes == len(values["history"]), "Poll changes differ from revision history")
     as_of = max(times)
+    _require(generated_at >= as_of, "Staging generation predates the latest poll")
     history, event_ids, actual_observations = defaultdict(list), set(), Counter()
     for row in values["history"]:
-        observed, content_hash = _validate_row(row, sources, staging_version, trusted_worldcup)
+        observed, content_hash = _validate_row(row, sources, alias_maps, staging_version, trusted_national)
         _require(observed <= as_of and row["event_id"] not in event_ids, "Duplicate event or future observation")
         event_ids.add(row["event_id"])
         history[row["match_id"]].append((row, observed, content_hash))
@@ -363,12 +407,12 @@ def validate_staging(staging: Path) -> ValidatedStaging:
         latest[ident] = records[-1][0]
     current = {}
     for row in values["matches"]:
-        _validate_row(row, sources, staging_version, trusted_worldcup)
+        _validate_row(row, sources, alias_maps, staging_version, trusted_national)
         _require(row["match_id"] not in current, "Duplicate current match ID")
         current[row["match_id"]] = row
     _require(current == latest, "Current rows differ from latest revision history")
-    _require({ident for ident, row in current.items() if sources[row["source_id"]].repository == "worldcup.json"}
-             == set(trusted_worldcup), "World Cup coverage differs from bundled trusted source")
+    _require({ident for ident, row in current.items() if sources[row["source_id"]].repository in PINNED_NATIONAL_SOURCES}
+             == set(trusted_national), "Pinned national coverage differs from bundled trusted source")
     quarantine_ids, quarantine_observations = set(), Counter()
     for problem in values["quarantine"]:
         _require(isinstance(problem, dict) and set(problem) ==
@@ -428,12 +472,16 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
     staging_version = data.manifest["staging_version"]
     v2 = staging_version == STAGING_VERSION_V2
     precision_note = PRECISION_NOTE_V2 if v2 else PRECISION_NOTE
-    generated = _utc(generated_at or datetime.now(timezone.utc))
+    generated = _utc(datetime.now(timezone.utc) if generated_at is None else generated_at)
     _require(_timestamp(generated, "research generation") >= _timestamp(data.as_of, "as_of"),
              "Research publication cannot predate observed source evidence")
     destination = Path(destination)
     _require(not destination.exists() and not destination.is_symlink(), "Research destination already exists")
-    _require(destination.resolve() != Path(staging).resolve(), "Research cannot overwrite staging input")
+    resolved = destination.resolve()
+    source = Path(staging).resolve()
+    _require(not resolved.is_relative_to(source)
+             and not any(parent.exists() and parent.samefile(source) for parent in resolved.parents),
+             "Research destination must be outside the staging package")
     matches = [dict(row, edition_id=row["source_id"]) for row in sorted(data.matches, key=lambda row: row["match_id"])]
     history = [dict(row, edition_id=row["source_id"]) for row in
                sorted(data.history, key=lambda row: (row["match_id"], row["revision"]))]
@@ -473,8 +521,8 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".tmp-" + uuid.uuid4().hex)
     temporary.mkdir()
-    (temporary / "gold").mkdir()
     try:
+        (temporary / "gold").mkdir()
         for name, payload in payloads.items():
             (temporary / f"{name}.json").write_text(_json(payload) + "\n", encoding="utf-8")
         pq.write_table(pa.Table.from_pylist(matches, schema=_schema(True, staging_version)), temporary / "gold/matches.parquet",
@@ -498,7 +546,8 @@ def publish_research(staging: Path, destination: Path, *, generated_at=None) -> 
             # Only explicitly named files we created; no recursive delete or input mutation.
             for name in RESEARCH_FILES | {"manifest.json"}:
                 (temporary / name).unlink(missing_ok=True)
-            (temporary / "gold").rmdir()
+            if (temporary / "gold").is_dir():
+                (temporary / "gold").rmdir()
             temporary.rmdir()
 
 

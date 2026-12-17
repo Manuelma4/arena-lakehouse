@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -50,6 +51,15 @@ TABLE_SCHEMAS = {
 
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _reference_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate oracle reference key: {key}")
+        result[key] = value
+    return result
 
 
 def _file_hash(path):
@@ -92,23 +102,27 @@ class ScaleOracle:
         self._generation = None
         self._reference_cache = None
         self.db = sqlite3.connect(self.database_path, timeout=30)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("PRAGMA temp_store=FILE")
-        self.db.execute("PRAGMA cache_size=-16384")
-        self.db.execute("PRAGMA mmap_size=0")
-        columns = ",".join(
-            f'"{name}" {"INTEGER" if name in _INTEGERS else "TEXT"}' for name in EVENT_COLUMNS
-        )
-        self.db.executescript(f"""
-          CREATE TABLE IF NOT EXISTS observations ({columns}, payload TEXT NOT NULL,
-            PRIMARY KEY(match_id,revision), UNIQUE(event_id));
-          CREATE TABLE IF NOT EXISTS ingest_totals (
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            received INTEGER NOT NULL, accepted INTEGER NOT NULL, replayed INTEGER NOT NULL);
-          INSERT OR IGNORE INTO ingest_totals VALUES(1,0,0,0);
-        """)
+        try:
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA temp_store=FILE")
+            self.db.execute("PRAGMA cache_size=-16384")
+            self.db.execute("PRAGMA mmap_size=0")
+            columns = ",".join(
+                f'"{name}" {"INTEGER" if name in _INTEGERS else "TEXT"}' for name in EVENT_COLUMNS
+            )
+            self.db.executescript(f"""
+              CREATE TABLE IF NOT EXISTS observations ({columns}, payload TEXT NOT NULL,
+                PRIMARY KEY(match_id,revision), UNIQUE(event_id));
+              CREATE TABLE IF NOT EXISTS ingest_totals (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                received INTEGER NOT NULL, accepted INTEGER NOT NULL, replayed INTEGER NOT NULL);
+              INSERT OR IGNORE INTO ingest_totals VALUES(1,0,0,0);
+            """)
+        except BaseException:
+            self.db.close()
+            raise
 
     def __enter__(self):
         return self
@@ -267,29 +281,37 @@ class ScaleOracle:
     def export_reference(self, output_dir: Path) -> dict:
         """Write fresh explicit-schema Parquet tables in bounded Arrow batches."""
         output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=False)
-        manifest = dict(oracle_version="sqlite-scale-oracle-1.0", tables={}, counts=self.counts(),
-                        batch_rows=self.batch_rows, complete=False)
-        observed_hash = hashlib.sha256()
-        for name, schema in TABLE_SCHEMAS.items():
-            target = output_dir / f"{name}.parquet"
-            count, batch = 0, []
-            with pq.ParquetWriter(target, schema, compression="snappy") as writer:
-                for row in self.iter_rows(name):
-                    if name == "bronze_observations":
-                        observed_hash.update((_json(row) + "\n").encode("utf-8"))
-                    batch.append(row)
-                    if len(batch) == self.batch_rows:
+        if output_dir.exists() or output_dir.is_symlink():
+            raise FileExistsError(output_dir)
+        output_dir.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".oracle-reference-", dir=output_dir.parent) as stage:
+            staging = Path(stage) / "reference"
+            staging.mkdir()
+            manifest = dict(oracle_version="sqlite-scale-oracle-1.0", tables={}, counts=self.counts(),
+                            batch_rows=self.batch_rows, complete=False)
+            observed_hash = hashlib.sha256()
+            for name, schema in TABLE_SCHEMAS.items():
+                target = staging / f"{name}.parquet"
+                count, batch = 0, []
+                with pq.ParquetWriter(target, schema, compression="snappy") as writer:
+                    for row in self.iter_rows(name):
+                        if name == "bronze_observations":
+                            observed_hash.update((_json(row) + "\n").encode("utf-8"))
+                        batch.append(row)
+                        if len(batch) == self.batch_rows:
+                            writer.write_table(pa.Table.from_pylist(batch, schema=schema), row_group_size=self.batch_rows)
+                            count += len(batch)
+                            batch.clear()
+                    if batch:
                         writer.write_table(pa.Table.from_pylist(batch, schema=schema), row_group_size=self.batch_rows)
                         count += len(batch)
-                        batch.clear()
-                if batch:
-                    writer.write_table(pa.Table.from_pylist(batch, schema=schema), row_group_size=self.batch_rows)
-                    count += len(batch)
-            manifest["tables"][name] = dict(file=target.name, rows=count, bytes=target.stat().st_size,
-                                             sha256=_file_hash(target))
-        manifest.update(complete=True, accepted_observation_sha256=observed_hash.hexdigest())
-        (output_dir / "manifest.json").write_text(_json(manifest) + "\n", encoding="utf-8")
+                manifest["tables"][name] = dict(file=target.name, rows=count, bytes=target.stat().st_size,
+                                                 sha256=_file_hash(target))
+            manifest.update(complete=True, accepted_observation_sha256=observed_hash.hexdigest())
+            (staging / "manifest.json").write_text(_json(manifest) + "\n", encoding="utf-8")
+            if output_dir.exists() or output_dir.is_symlink():
+                raise FileExistsError(output_dir)
+            staging.rename(output_dir)
         return manifest
 
     def verify(self, spark, paths: Mapping[str, str]) -> dict:
@@ -324,8 +346,11 @@ class ScaleOracle:
         if type(sample_limit) is not int or not 0 <= sample_limit <= 20:
             raise ValueError("sample_limit must be an integer between 0 and 20")
         reference_dir = Path(reference_dir)
-        manifest = json.loads((reference_dir / "manifest.json").read_text(encoding="utf-8"))
-        if manifest.get("complete") is not True or set(manifest["tables"]) != set(TABLE_SCHEMAS):
+        manifest = json.loads((reference_dir / "manifest.json").read_text(encoding="utf-8"),
+                              object_pairs_hook=_reference_object)
+        if (not isinstance(manifest, dict) or manifest.get("oracle_version") != "sqlite-scale-oracle-1.0"
+                or manifest.get("complete") is not True or not isinstance(manifest.get("tables"), dict)
+                or set(manifest["tables"]) != set(TABLE_SCHEMAS)):
             raise ValueError("Incomplete oracle reference export")
         report = dict(status="verified", method="full_row_multiset_exceptAll_both_directions",
                       reference_dir=str(reference_dir), reference_manifest=manifest, tables={},
@@ -336,7 +361,12 @@ class ScaleOracle:
         for name, schema in TABLE_SCHEMAS.items():
             entry = manifest["tables"][name]
             expected_path = reference_dir / f"{name}.parquet"
-            if _file_hash(expected_path) != entry["sha256"]:
+            # The comparison derives actual_rows from the reference count and the two differences.
+            if (not isinstance(entry, dict) or entry.get("file") != expected_path.name
+                    or type(entry.get("bytes")) is not int or entry["bytes"] != expected_path.stat().st_size
+                    or type(entry.get("rows")) is not int or entry["rows"] != pq.read_metadata(expected_path).num_rows):
+                raise ValueError(f"Oracle reference metadata mismatch for {name}")
+            if _file_hash(expected_path) != entry.get("sha256"):
                 raise ValueError("Oracle reference checksum mismatch")
             frame = frames[name]
             if name == "gold_team_stats" and "deleted_at" in frame.columns:

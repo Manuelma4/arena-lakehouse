@@ -9,6 +9,7 @@ import sqlite3
 import time
 import uuid
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,9 +19,20 @@ from .schema import MatchEvent, canonical, digest, outcome
 
 
 def latest(events: list[dict], as_of: str | None = None) -> list[dict]:
+    """Select the latest revision, optionally at an inclusive observation cutoff."""
+    if as_of is not None:
+        cutoff = datetime.fromisoformat(as_of)
+        if cutoff.utcoffset() is None:
+            raise ValueError("The reference cutoff must be timezone-aware")
+        try:
+            cutoff = cutoff.astimezone(timezone.utc)
+        except OverflowError as error:
+            raise ValueError("The reference cutoff is outside the supported UTC range") from error
+        # Event rows already use fixed-width UTC timestamps from MatchEvent.row().
+        as_of = cutoff.isoformat(timespec="microseconds").replace("+00:00", "Z")
     chosen = {}
     for event in events:
-        if as_of and event["observed_at"] > as_of:
+        if as_of is not None and event["observed_at"] > as_of:
             continue
         old = chosen.get(event["match_id"])
         if old is None or event["revision"] > old["revision"]:
@@ -72,10 +84,12 @@ def history(events: list[dict]) -> list[dict]:
 
 
 class Pipeline:
+    DB_FILENAME = "control.db"
+
     def __init__(self, root: Path):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.executescript("""
               CREATE TABLE IF NOT EXISTS events(event_id TEXT PRIMARY KEY, match_id TEXT,
                 revision INTEGER, payload_hash TEXT, payload TEXT, UNIQUE(match_id, revision));
@@ -87,9 +101,15 @@ class Pipeline:
                 PRIMARY KEY(match_id,revision));
               CREATE TABLE IF NOT EXISTS blocked_matches(match_id TEXT PRIMARY KEY);
             """)
+            # Restore reservations written before match conflicts reserved their IDs.
+            retired = [(json.loads(payload)["event_id"],) for (payload,) in db.execute(
+                "SELECT payload FROM quarantine WHERE reason='revision_time_or_identity'")]
+            db.executemany("INSERT OR IGNORE INTO blocked VALUES (?)", retired)
+            reused = db.execute("SELECT DISTINCT match_id FROM events WHERE event_id IN (SELECT event_id FROM blocked)").fetchall()
+            self._block_matches(db, {ident for (ident,) in reused})
 
     def connect(self):
-        return sqlite3.connect(self.root / "control.db", timeout=30)
+        return sqlite3.connect(self.root / self.DB_FILENAME, timeout=30)
 
     def ingest(self, records: list[dict], fail_after: int | None = None) -> dict:
         run_id, start = uuid.uuid4().hex, time.perf_counter()
@@ -100,10 +120,10 @@ class Pipeline:
         landing.mkdir(exist_ok=True)
         (landing / f"{run_id}.jsonl").write_text(
             "\n".join(canonical(r) for r in records) + "\n", encoding="utf-8")
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute("INSERT INTO runs VALUES (?,?,?,?,?)", (run_id, now, "running", None, None))
         try:
-            with self.connect() as db:
+            with closing(self.connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 for index, raw in enumerate(records):
                     if fail_after is not None and index == fail_after:
@@ -114,7 +134,30 @@ class Pipeline:
                         self._quarantine(db, raw, "schema_or_business_rule")
                         quarantined += 1
                         continue
+                    # Resolve active identities before ignoring a blocked
+                    # match/version, which can still collide with another match.
+                    old = db.execute("SELECT event_id,payload_hash,payload FROM events WHERE event_id=?",
+                                     (event["event_id"],)).fetchone()
+                    previous = json.loads(old[2]) if old else None
+                    if previous is not None and previous["match_id"] != event["match_id"]:
+                        self._block_matches(db, {previous["match_id"], event["match_id"]})
+                        self._quarantine(db, event, "revision_time_or_identity")
+                        quarantined += 1
+                        continue
                     if db.execute("SELECT 1 FROM blocked WHERE event_id=?", (event["event_id"],)).fetchone():
+                        # Conflicts keep canonical identity evidence in quarantine.
+                        # A reused blocked ID must still expose a
+                        # collision with another match after process restart.
+                        identities = {previous["match_id"] for (payload,) in db.execute(
+                            "SELECT payload FROM quarantine WHERE reason IN ('conflicting_revision','revision_time_or_identity')")
+                            if (previous := json.loads(payload))["event_id"] == event["event_id"]}
+                        if identities - {event["match_id"]}:
+                            self._block_matches(db, identities | {event["match_id"]})
+                            self._quarantine(db, event, "revision_time_or_identity")
+                        elif db.execute("SELECT 1 FROM blocked_matches WHERE match_id=?", (event["match_id"],)).fetchone():
+                            self._quarantine(db, event, "revision_time_or_identity")
+                        else:
+                            self._quarantine(db, event, "conflicting_revision")
                         quarantined += 1
                         continue
                     if db.execute("SELECT 1 FROM blocked_matches WHERE match_id=?", (event["match_id"],)).fetchone():
@@ -126,25 +169,11 @@ class Pipeline:
                         self._quarantine(db, event, "conflicting_revision")
                         quarantined += 1
                         continue
-                    old = db.execute("SELECT event_id,payload_hash,payload FROM events WHERE event_id=? "
-                                     "OR (match_id=? AND revision=?)",
-                                     (event["event_id"], event["match_id"], event["revision"])).fetchone()
+                    if old is None:
+                        old = db.execute("SELECT event_id,payload_hash,payload FROM events WHERE match_id=? AND revision=?",
+                                         (event["match_id"], event["revision"])).fetchone()
+                        previous = json.loads(old[2]) if old else None
                     if old:
-                        previous = json.loads(old[2])
-                        if previous["match_id"] != event["match_id"]:
-                            # A globally reused event ID corrupts both match
-                            # chains. Blocking both is independent of arrival
-                            # order and prevents later alternate IDs restoring
-                            # a payload that was previously rejected.
-                            for ident in (previous["match_id"], event["match_id"]):
-                                known = db.execute("SELECT payload FROM events WHERE match_id=?", (ident,)).fetchall()
-                                for item in known:
-                                    self._quarantine(db, json.loads(item[0]), "revision_time_or_identity")
-                                db.execute("DELETE FROM events WHERE match_id=?", (ident,))
-                                db.execute("INSERT OR IGNORE INTO blocked_matches VALUES (?)", (ident,))
-                            self._quarantine(db, event, "revision_time_or_identity")
-                            quarantined += 1
-                            continue
                         # A source event retried after a cursor crash can be observed later.
                         # Keep the first known availability; do not misclassify it as a conflicting score.
                         ignored = {"observed_at", "completed_at"} if event["provider"] != "synthetic" else set()
@@ -190,26 +219,51 @@ class Pipeline:
                 db.execute("UPDATE runs SET status='succeeded',duration_seconds=? WHERE run_id=?",
                            (time.perf_counter() - start, run_id))
         except Exception as error:
-            with self.connect() as db:
+            with closing(self.connect()) as db, db:
                 db.execute("UPDATE runs SET status='failed',duration_seconds=?,error=? WHERE run_id=?",
                            (time.perf_counter() - start, type(error).__name__, run_id))
             raise
         return dict(run_id=run_id, accepted=accepted, duplicates=duplicates, quarantined=quarantined)
 
+    def _block_matches(self, db, identities):
+        for ident in sorted(identities):
+            known = db.execute("SELECT payload FROM events WHERE match_id=?", (ident,)).fetchall()
+            for item in known:
+                self._quarantine(db, json.loads(item[0]), "revision_time_or_identity")
+            db.execute("DELETE FROM events WHERE match_id=?", (ident,))
+            db.execute("INSERT OR IGNORE INTO blocked_matches VALUES (?)", (ident,))
+
     @staticmethod
     def _quarantine(db, raw, reason):
+        if reason == "revision_time_or_identity":
+            db.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (raw["event_id"],))
         key = digest({"raw": raw, "reason": reason})
         db.execute("INSERT OR IGNORE INTO quarantine VALUES (?,?,?)", (key, reason, canonical(raw)))
 
     def events(self):
-        with self.connect() as db:
-            return [json.loads(x[0]) for x in db.execute("SELECT payload FROM events ORDER BY match_id,revision")]
+        with closing(self.connect()) as db:
+            return self._events(db)
+
+    @staticmethod
+    def _events(db):
+        return [json.loads(x[0]) for x in db.execute("SELECT payload FROM events ORDER BY match_id,revision")]
 
     def quality(self):
-        with self.connect() as db:
-            counts = dict(db.execute("SELECT reason,COUNT(*) FROM quarantine GROUP BY reason"))
-            total = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-            last_run = db.execute("SELECT run_id,status FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN")
+            return self._quality(db)
+
+    def snapshot_inputs(self):
+        """Materialize quality and events from one SQLite read transaction."""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN")
+            return self._quality(db), self._events(db)
+
+    @staticmethod
+    def _quality(db):
+        counts = dict(db.execute("SELECT reason,COUNT(*) FROM quarantine GROUP BY reason"))
+        total = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        last_run = db.execute("SELECT run_id,status FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
         checks = [dict(rule=k, table="bronze_events", passed=total, failed=v, severity="warning")
                   for k, v in counts.items()]
         return dict(run_id=last_run[0] if last_run else "empty", checks=checks,

@@ -12,6 +12,8 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from .engine import history, latest, team_stats
 from .operations import STAGES, StageLedger, bounded_window, utc_now, validated_new_events
 from .schema import MatchEvent, canonical
@@ -69,12 +71,20 @@ class IncrementalPipeline:
             raw_path = raw_dir / f"{candidate_id}.jsonl"
             raw_path.write_text("\n".join(canonical(r) for r in records) + "\n", encoding="utf-8")
             try:
-                match_ids = sorted({MatchEvent.model_validate(r).match_id for r in records})
+                identities = [MatchEvent.model_validate(r) for r in records]
+                match_ids = sorted({event.match_id for event in identities})
+                event_ids = sorted({event.event_id for event in identities})
                 existing = []
                 if match_ids and self._exists("bronze_observations"):
-                    keys = self.spark.createDataFrame([(m,) for m in match_ids], "match_id string")
-                    existing = [r.asDict() for r in self._read("bronze_observations").join(keys, "match_id")
-                                .select(*EVENT_COLUMNS).collect()]
+                    bronze = self._read("bronze_observations").select(*EVENT_COLUMNS)
+                    match_keys = self.spark.createDataFrame([(m,) for m in match_ids], "match_id string")
+                    event_keys = self.spark.createDataFrame([(e,) for e in event_ids], "event_id string")
+                    # Keep whole candidate match histories and detect IDs owned
+                    # by any other retained observation before the insert MERGE.
+                    relevant = (bronze.join(match_keys, "match_id", "left_semi")
+                                .unionByName(bronze.join(event_keys, "event_id", "left_semi"))
+                                .dropDuplicates(["event_id"]))
+                    existing = [r.asDict() for r in relevant.collect()]
                 new = validated_new_events(existing, records)
                 if not new and not self._exists("bronze_observations"):
                     raise ValueError("An initial replay requires at least one valid observation")
@@ -99,16 +109,30 @@ class IncrementalPipeline:
                 raise ValueError("No unfinished run to resume")
             return self._execute(run_id)
 
+    def _publication_marker(self):
+        try:
+            selected = json.loads((self.root / "last-success.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return selected if isinstance(selected, dict) else None
+
     def _execute(self, run_id, fail_after=None):
-        already_succeeded = self.ledger.job(run_id)["status"] == "succeeded"
         result = self.ledger.execute(run_id, {stage: getattr(self, f"_{stage}") for stage in STAGES}, fail_after)
         result["attempts"] = self.ledger.attempts(run_id)
-        if already_succeeded:
+        success = self.ledger.latest_success()
+        selected = self._publication_marker()
+        if selected and selected.get("run_id") == success["run_id"]:
             return result
-        (self.root / "last-success.json").write_text(json.dumps(dict(
-            run_id=run_id, succeeded_at=utc_now(), accepted=result["payload"]["accepted"],
-            changed_matches=len(result["payload"]["matches"]),
-            affected_teams=len(result["payload"]["teams"])), indent=2), encoding="utf-8")
+        # The ledger can commit success just before this marker is interrupted.
+        # Rebuild from its latest verified job, even when resuming an older ID.
+        completed = self.ledger.attempts(success["run_id"])[-1]["finished_at"]
+        marker = self.root / "last-success.json"
+        temporary = marker.with_suffix(".tmp")
+        temporary.write_text(json.dumps(dict(
+            run_id=success["run_id"], succeeded_at=completed, accepted=success["payload"]["accepted"],
+            changed_matches=len(success["payload"]["matches"]),
+            affected_teams=len(success["payload"]["teams"])), indent=2), encoding="utf-8")
+        temporary.replace(marker)
         return result
 
     def _bronze(self, payload):
@@ -220,8 +244,15 @@ class IncrementalPipeline:
 
     def _export_locked(self, output: Path):
         from .snapshot import export_snapshot
-        if self.ledger.pending() or not (self.root / "last-success.json").exists():
+        success = self.ledger.latest_success()
+        if self.ledger.pending() or success is None:
             raise ValueError("Publish only after a complete verified stage graph")
+        marker = self._publication_marker()
+        run_id = success["run_id"]
+        if marker is None or marker.get("run_id") != run_id:
+            raise ValueError(
+                f"Publication marker does not match the latest verified run. Run resume --run-id {run_id} before export"
+            )
         self._verify({})
         pipeline = self
         class VerifiedSnapshot:
@@ -230,8 +261,7 @@ class IncrementalPipeline:
                         .orderBy("match_id", "revision").collect()]
 
             def quality(self):
-                success = json.loads((pipeline.root / "last-success.json").read_text(encoding="utf-8"))
-                return dict(run_id=success["run_id"], checks=[], summary=dict(
+                return dict(run_id=run_id, checks=[], summary=dict(
                     valid_events=pipeline._read("bronze_observations").count(), quarantined=0,
                     rejected_candidates=len(list((pipeline.root / "quarantine").glob("*.json"))),
                     last_run_status="succeeded", execution_backend="spark_delta_verified"))
@@ -254,11 +284,11 @@ def scenario(snapshot: Path, root: Path):
                 team_a_id="football:sole-a", team_a="Sole Atlas", team_b_id="football:sole-b", team_b="Sole Boreal")
     records = records + [lone]
     spark = session()
-    spark.sparkContext.setLogLevel("WARN")
-    start = time.perf_counter()
-    pipeline = IncrementalPipeline(spark, root)
-    runs = []
     try:
+        spark.sparkContext.setLogLevel("WARN")
+        start = time.perf_counter()
+        pipeline = IncrementalPipeline(spark, root)
+        runs = []
         first = pipeline.replay(records, reason="initial_replay")
         runs.append(first["run_id"])
         count = pipeline._read("bronze_observations").count()
@@ -353,14 +383,23 @@ def scenario(snapshot: Path, root: Path):
 
 def benchmark(snapshot: Path, root: Path):
     """A measured file-layout experiment; identical values are mandatory."""
-    from pyspark.sql import functions as F
     if root.exists():
         raise ValueError("Benchmark needs a fresh output directory")
+    matches_path = snapshot / "gold/matches.parquet"
+    manifest_path = snapshot / "manifest.json"
+    if not matches_path.is_file() or not manifest_path.is_file():
+        raise ValueError("The benchmark snapshot requires gold/matches.parquet and manifest.json")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or not manifest.get("dataset_version"):
+        raise ValueError("The benchmark snapshot requires a manifest dataset_version")
+
+    from pyspark.sql import functions as F
+
     root.mkdir(parents=True)
     spark = session()
-    spark.sparkContext.setLogLevel("WARN")
     try:
-        frame = spark.read.parquet(str(snapshot / "gold/matches.parquet"))
+        spark.sparkContext.setLogLevel("WARN")
+        frame = spark.read.parquet(str(matches_path))
         tables = {}
         for name, partitions in (("many_files", 16), ("compacted", 2)):
             target = root / name
@@ -385,7 +424,7 @@ def benchmark(snapshot: Path, root: Path):
         import statistics
         before, after = (statistics.median(tables[n]["query_seconds"]) for n in ("many_files", "compacted"))
         report = dict(status="verified_locally", spark=spark.version, delta="4.4.0",
-            dataset_version=json.loads((snapshot / "manifest.json").read_text())["dataset_version"],
+            dataset_version=manifest["dataset_version"],
             rows=frame.count(), tables=tables, result_equal=True,
             median_query_speedup=before / after, improvement_observed=after < before,
             protocol="16 vs 2 partitions; 3 sequential cold/warm mixed queries per layout; local 2-core container",
@@ -420,19 +459,36 @@ def main():
     if args.command in ("scenario", "benchmark"):
         globals()[args.command](args.snapshot, args.workspace)
         return
+    if args.command in ("replay", "backfill"):
+        records = []
+        try:
+            with args.file.open(encoding="utf-8") as observations:
+                for number, line in enumerate(observations, start=1):
+                    if line.strip():
+                        try:
+                            records.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            parser.error(f"Invalid JSON on line {number} of the observations file")
+        except (OSError, UnicodeDecodeError):
+            parser.error("Cannot read the observations file as UTF-8")
+        if args.command == "backfill":
+            try:
+                records = bounded_window(records, args.begin, args.end, args.max_events)
+            except ValidationError:
+                parser.error("Backfill contains an observation that does not match the event schema")
+            except ValueError as error:
+                parser.error(str(error))
+
     spark = session()
-    spark.sparkContext.setLogLevel("WARN")
-    pipeline = IncrementalPipeline(spark, args.workspace)
     try:
+        spark.sparkContext.setLogLevel("WARN")
+        pipeline = IncrementalPipeline(spark, args.workspace)
         if args.command == "resume":
             result = pipeline.resume(args.run_id)
         elif args.command == "export":
             print(pipeline.export(args.output))
             return
         else:
-            records = [json.loads(line) for line in args.file.read_text(encoding="utf-8").splitlines() if line.strip()]
-            if args.command == "backfill":
-                records = bounded_window(records, args.begin, args.end, args.max_events)
             result = pipeline.replay(records, fail_after=getattr(args, "fail_after", None), reason=args.command)
         print(json.dumps(dict(run_id=result["run_id"], status=result["status"],
                              accepted=result["payload"]["accepted"], attempts=result["attempts"]), indent=2))

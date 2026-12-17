@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -15,7 +16,7 @@ class MatchEvent(BaseModel):
     provider: Literal["synthetic", "football-data", "pandascore"]
     sport: Literal["football", "valorant"]
     competition: str = Field(min_length=1, max_length=120)
-    revision: int = Field(ge=1, strict=True)
+    revision: int = Field(ge=1, le=2**63 - 1, strict=True)  # SQLite INTEGER
     team_a_id: str = Field(min_length=1)
     team_a: str = Field(min_length=1, max_length=100)
     team_b_id: str = Field(min_length=1)
@@ -28,14 +29,31 @@ class MatchEvent(BaseModel):
     score_b: int | None = Field(default=None, ge=0, le=50, strict=True)
     best_of: int = Field(default=1, ge=1, le=9, strict=True)
 
-    @field_validator("start_time", "observed_at", "completed_at")
+    @field_validator("event_id", "match_id", "competition", "team_a_id", "team_b_id", "team_a", "team_b")
+    @classmethod
+    def nonblank(cls, value):
+        if not value.strip():
+            raise ValueError("Match identifiers and labels must contain non-whitespace characters")
+        return value
+
+    @field_validator("start_time", "observed_at", "completed_at", mode="before")
     @classmethod
     def utc(cls, value):
-        if value is not None:
-            if value.tzinfo is None:
-                raise ValueError("Timezone-aware timestamps are required")
+        if value is None:
+            return None
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value)
+            except ValueError as error:
+                raise ValueError("Timestamps must be ISO 8601 or a datetime") from error
+        if not isinstance(value, datetime):
+            raise ValueError("Timestamps must be ISO 8601 or a datetime")
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Timezone-aware timestamps are required")
+        try:
             return value.astimezone(timezone.utc)
-        return value
+        except OverflowError as error:
+            raise ValueError("Timestamp is outside the supported UTC range") from error
 
     @model_validator(mode="after")
     def consistency(self):
@@ -64,8 +82,12 @@ class MatchEvent(BaseModel):
         return row
 
 
-def canonical(value: dict) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def is_provider_identity(value: str, provider: str) -> bool:
+    return re.fullmatch(re.escape(provider) + r":[1-9][0-9]{0,19}", value) is not None
+
+
+def canonical(value: dict, *, allow_nan: bool = True) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=allow_nan)
 
 
 def digest(value: dict) -> str:
