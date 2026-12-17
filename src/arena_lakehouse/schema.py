@@ -42,6 +42,9 @@ class MatchEvent(BaseModel):
         if value is None:
             return None
         if isinstance(value, str):
+            # fromisoformat silently drops digits beyond microseconds.
+            if re.search(r"[.,][0-9]{6}0*[1-9]", value):
+                raise ValueError("Event timestamps must be exact to microsecond precision")
             try:
                 value = datetime.fromisoformat(value)
             except ValueError as error:

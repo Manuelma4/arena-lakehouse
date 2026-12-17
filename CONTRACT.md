@@ -27,6 +27,9 @@ Optional producer evidence includes `gold/match_history.parquet` and canonical
 Provider-scoped IDs prevent identity collisions. A match has a sport, competition,
 source revision, two distinct teams, scheduled start, observation time, optional
 completion time, status, optional scores and best-of. All timestamps are UTC.
+The reference ingest normalizes timezone-aware event clocks to microseconds.
+Extra trailing zeros preserve the instant. A nonzero digit beyond the sixth
+decimal place sends the event to quarantine before revision selection.
 Source revision is independent of arrival order. A finished match requires its
 outcome to be known no earlier than completion. Football scores are goals;
 VALORANT scores are maps won, not rounds, kills or player performance.

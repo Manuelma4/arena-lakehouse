@@ -160,6 +160,22 @@ def test_late_correction_converges_with_full_reconstruction(tmp_path):
     assert team_stats(latest(incremental.events())) == team_stats(latest(full.events()))
 
 
+@pytest.mark.parametrize("separator", [".", ","])
+def test_ingest_quarantines_observations_between_microseconds(tmp_path, separator):
+    raw = next(row for row in generate(20, faults=False) if row["status"] == "scheduled")
+    event = dict(raw, start_time="2025-01-03T12:00:00Z")
+    pipeline = Pipeline(tmp_path / "lake")
+    stamp = "2025-01-02T13:00:00" + separator
+    late = dict(event, observed_at=stamp + "000000001+01:00")
+    assert pipeline.ingest([late])["quarantined"] == 1
+    assert pipeline.events() == []
+
+    exact = dict(event, observed_at=stamp + "000000000+01:00")
+    pipeline.ingest([exact])
+    rows = latest(pipeline.events(), "2025-01-02T12:00:00Z")
+    assert [row["observed_at"] for row in rows] == ["2025-01-02T12:00:00.000000Z"]
+
+
 def test_reference_replay_compares_cutoff_instants_at_microsecond_precision():
     raw = next(row for row in generate(20, faults=False) if row["status"] == "scheduled")
     first = MatchEvent.model_validate(dict(raw, observed_at="2025-01-02T12:00:00Z",

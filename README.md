@@ -102,6 +102,22 @@ announcements cannot silently become confirmed scores.
 - Replay preserves accepted state. Quarantine, cancellation, backfill and recovery
   are checked against the independent reference, with original fixtures retained.
 
+### Which revision was available at noon?
+
+The reference pipeline includes an observation at `12:00:00Z` in a noon replay.
+An observation at `12:00:00.000001Z` belongs to a later replay. An input at
+`13:00:00.000000001+01:00` falls between the two instants. Truncating it would
+move it into the noon result, so the reference ingest quarantines it.
+
+Run the [replay checks](tests/test_pipeline.py) in the development environment.
+
+```bash
+python -m pytest -q tests/test_pipeline.py -k 'between_microseconds or compares_cutoff_instants'
+```
+
+The synthetic cases cover both decimal separators, equivalent UTC offsets and
+out-of-order revisions. They exercise the local Python path without Spark.
+
 ## Measured verification
 
 The [native Spark report](docs/evidence/spark-native-local-2026-10-07.json) records
