@@ -15,13 +15,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .schema import MatchEvent, canonical, digest, outcome
+from .schema import MatchEvent, canonical, digest, outcome, parse_precise_time
 
 
 def latest(events: list[dict], as_of: str | None = None) -> list[dict]:
     """Select the latest revision, optionally at an inclusive observation cutoff."""
     if as_of is not None:
-        cutoff = datetime.fromisoformat(as_of)
+        cutoff = parse_precise_time(as_of)
         if cutoff.utcoffset() is None:
             raise ValueError("The reference cutoff must be timezone-aware")
         try:

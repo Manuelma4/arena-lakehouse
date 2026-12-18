@@ -9,6 +9,16 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+def parse_precise_time(value: str) -> datetime:
+    # fromisoformat silently drops digits beyond microseconds.
+    if re.search(r"[.,][0-9]{6}0*[1-9]", value):
+        raise ValueError("Timestamps must be exact to microsecond precision")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError("Timestamps must be ISO 8601 or a datetime") from error
+
+
 class MatchEvent(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=False)
     event_id: str = Field(min_length=1, max_length=180)
@@ -42,13 +52,7 @@ class MatchEvent(BaseModel):
         if value is None:
             return None
         if isinstance(value, str):
-            # fromisoformat silently drops digits beyond microseconds.
-            if re.search(r"[.,][0-9]{6}0*[1-9]", value):
-                raise ValueError("Event timestamps must be exact to microsecond precision")
-            try:
-                value = datetime.fromisoformat(value)
-            except ValueError as error:
-                raise ValueError("Timestamps must be ISO 8601 or a datetime") from error
+            value = parse_precise_time(value)
         if not isinstance(value, datetime):
             raise ValueError("Timestamps must be ISO 8601 or a datetime")
         if value.tzinfo is None or value.utcoffset() is None:

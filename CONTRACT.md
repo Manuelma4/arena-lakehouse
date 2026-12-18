@@ -30,6 +30,9 @@ completion time, status, optional scores and best-of. All timestamps are UTC.
 The reference ingest normalizes timezone-aware event clocks to microseconds.
 Extra trailing zeros preserve the instant. A nonzero digit beyond the sixth
 decimal place sends the event to quarantine before revision selection.
+The same precision rule applies to the inclusive reference cutoff and both
+bounds of a half-open backfill window. An inexact bound fails before input
+is consumed. Truncating the lower bound could include an earlier event.
 Source revision is independent of arrival order. A finished match requires its
 outcome to be known no earlier than completion. Football scores are goals;
 VALORANT scores are maps won, not rounds, kills or player performance.

@@ -164,6 +164,8 @@ def test_bounded_backfill_half_open_window_and_budgets():
     end = start + timedelta(days=1)
     selected = bounded_window(records, start.isoformat(), end.isoformat())
     assert selected
+    assert bounded_window(records, start.isoformat(timespec="microseconds").replace("+00:00", "000Z"),
+                          end.isoformat()) == selected
     assert all(start <= datetime.fromisoformat(e["observed_at"].replace("Z", "+00:00")) < end for e in selected)
     with pytest.raises(ValueError, match="timezone"):
         bounded_window(records, "2025-01-01", "2025-01-02")
@@ -522,6 +524,10 @@ def test_stage_ledger_refuses_nonfinite_json_without_creating_a_run(tmp_path, va
 @pytest.mark.parametrize(("command", "content", "options", "message"), [
     ("replay", "\n{bad json}\n", [], "Invalid JSON on line 2"),
     ("backfill", "", ["--from", "2025-01-01", "--to", "2025-01-02"], "must include a timezone"),
+    ("backfill", "{bad json}", ["--from", "2025-01-01T00:00:00.000000001Z", "--to", "2025-01-02T00:00Z"],
+     "microsecond precision"),
+    ("backfill", "{bad json}", ["--from", "2025-01-01T00:00Z", "--to", "2025-01-02T00:00:00,0000001Z"],
+     "microsecond precision"),
     ("backfill", "{bad json}", ["--from", "0001-01-01T00:00:00+01:00", "--to", "0001-01-02T00:00:00Z"],
      "outside the supported UTC range"),
     ("backfill", "{bad json}", ["--from", "9999-12-30T00:00:00Z", "--to", "9999-12-31T23:59:59-01:00"],

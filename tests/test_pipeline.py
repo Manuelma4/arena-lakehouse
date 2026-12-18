@@ -187,6 +187,9 @@ def test_reference_replay_compares_cutoff_instants_at_microsecond_precision():
     for cutoff in ("2025-01-02T12:00:00Z", "2025-01-02T14:00:00+02:00", "2025-01-02T07:00:00-05:00"):
         assert latest(rows, cutoff) == [first]
     assert latest(rows, "2025-01-02T12:00:00.000001Z") == [second]
+    assert latest(rows, "2025-01-02T12:00:00.000001000Z") == [second]
+    with pytest.raises(ValueError, match="microsecond precision"):
+        latest(rows, "2025-01-02T12:00:00.000001001Z")
     assert latest(rows, "2025-01-02T11:59:59.999999Z") == []
     with pytest.raises(ValueError, match="timezone-aware"):
         latest(rows, "2025-01-02T12:00:00")

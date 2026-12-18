@@ -14,7 +14,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .schema import MatchEvent, canonical
+from .schema import MatchEvent, canonical, parse_precise_time
 
 STAGES = ("bronze", "silver", "gold", "verify")
 
@@ -69,7 +69,7 @@ def validated_new_events(existing, records):
 def bounded_window(records, start, end, max_events=100_000):
     """Select observed events in [from,to); UTC bounds and a 31-day ceiling."""
     from datetime import timedelta
-    begin, finish = (datetime.fromisoformat(x.replace("Z", "+00:00")) for x in (start, end))
+    begin, finish = (parse_precise_time(x) for x in (start, end))
     if begin.tzinfo is None or finish.tzinfo is None:
         raise ValueError("Backfill bounds must include a timezone")
     try:
