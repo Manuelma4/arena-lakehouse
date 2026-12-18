@@ -191,6 +191,10 @@ def test_reference_replay_compares_cutoff_instants_at_microsecond_precision():
     with pytest.raises(ValueError, match="microsecond precision"):
         latest(rows, "2025-01-02T12:00:00.000001001Z")
     assert latest(rows, "2025-01-02T11:59:59.999999Z") == []
+    for offset in ("+00:00:00.000001", "-000000,5", "+01:00:00.1"):
+        with pytest.raises(ValueError, match="fractional UTC offset"):
+            latest(rows, "2025-01-02T12:00:00" + offset)
+    assert latest(rows, "2025-01-02T12:00:00+00:00:00.000000") == [first]
     with pytest.raises(ValueError, match="timezone-aware"):
         latest(rows, "2025-01-02T12:00:00")
     with pytest.raises(ValueError, match="UTC range"):

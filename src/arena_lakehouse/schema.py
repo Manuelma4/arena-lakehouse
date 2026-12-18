@@ -13,6 +13,9 @@ def parse_precise_time(value: str) -> datetime:
     # fromisoformat silently drops digits beyond microseconds.
     if re.search(r"[.,][0-9]{6}0*[1-9]", value):
         raise ValueError("Timestamps must be exact to microsecond precision")
+    # Python treats a subsecond offset from UTC as zero, shifting the replay boundary.
+    if re.search(r"[+-][0-9]{2}(?::?[0-9]{2}){0,2}[.,]0*[1-9]", value):
+        raise ValueError("Timestamps cannot use a fractional UTC offset")
     try:
         return datetime.fromisoformat(value)
     except ValueError as error:
