@@ -162,7 +162,7 @@ class StageLedger:
 
     def pending(self):
         with self._transaction() as db:
-            row = db.execute("SELECT run_id FROM jobs WHERE status != 'succeeded' ORDER BY rowid LIMIT 1").fetchone()
+            row = db.execute("SELECT run_id FROM jobs WHERE status IS NOT 'succeeded' ORDER BY rowid LIMIT 1").fetchone()
         return row[0] if row else None
 
     def latest_success(self):
@@ -175,7 +175,7 @@ class StageLedger:
         with self._transaction() as db:
             inserted = db.execute(
                 """INSERT INTO jobs
-                   SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE status != 'succeeded')""",
+                   SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE status IS NOT 'succeeded')""",
                 (run_id, utc_now(), "pending", canonical(payload, allow_nan=False), None),
             ).rowcount
             if inserted != 1:
@@ -204,6 +204,8 @@ class StageLedger:
         if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
             raise ValueError("Stage retries must be 1..3")
         job = self._job_row(run_id)
+        if job["status"] not in ("pending", "running", "failed", "succeeded"):
+            raise ValueError("Unknown job status in stage ledger")
         saved = job["payload"]
         # Validate before updating the ledger. Reuse this decode for the first callback.
         payload = _decode_payload(saved)

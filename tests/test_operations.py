@@ -635,6 +635,22 @@ def test_event_clocks_require_explicit_datetimes(value):
     assert MatchEvent.model_validate(dict(row, observed_at=clock)).row() == row
 
 
+@pytest.mark.parametrize("status", [None, "bogus"])
+def test_invalid_job_status_blocks_execution_and_new_batches(tmp_path, status):
+    ledger = StageLedger(tmp_path)
+    run = ledger.create({})
+    with ledger.connect() as db:
+        db.execute("UPDATE jobs SET status=? WHERE run_id=?", (status, run))
+    assert ledger.pending() == run
+    with pytest.raises(ValueError, match="unfinished"):
+        ledger.create({})
+    calls = []
+    with pytest.raises(ValueError, match="job status"):
+        ledger.execute(run, dict.fromkeys(STAGES, calls.append))
+    assert not calls and not ledger.attempts(run)
+    assert ledger.job(run)["status"] == status
+
+
 def test_stage_configuration_errors_leave_the_new_run_untouched(tmp_path):
     ledger = StageLedger(tmp_path)
     run = ledger.create({"sample": 1})
