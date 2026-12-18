@@ -9,7 +9,7 @@ import json
 import os
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
@@ -17,7 +17,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from .calendar import CalendarError, _bounded_file, _no_symlink, _payload, validate_calendar
+from .calendar import CalendarError, _bounded_file, _no_symlink, _payload, _utc, validate_calendar
 from .engine import history, latest, team_stats
 from .schema import MatchEvent, digest, is_provider_identity
 from .snapshot import DOCUMENTS, TEAM_STATS_SCHEMA
@@ -51,13 +51,7 @@ def sha256(body):
 
 
 def stamp(value):
-    if isinstance(value, str):
-        if len(value) > 100:
-            raise ValueError("Invalid publication timestamp")
-        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("Publication clocks must be aware")
-    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return _utc(value.isoformat() if isinstance(value, datetime) else value)
 
 
 def _pairs(items):

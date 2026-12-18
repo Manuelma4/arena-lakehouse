@@ -52,6 +52,14 @@ def selection(worker, clock):
     return publication.current_publication(worker.root, now=clock())
 
 
+@pytest.mark.parametrize("clock", [
+    "2026-10-06T12:00:00.0000001Z", "2026-10-06T12:00:00-00:00:00.000001", "0001-01-01T00:00:00+01:00",
+])
+def test_publication_clock_never_discards_precision_or_overflows(clock):
+    with pytest.raises(ValueError):
+        publication.stamp(clock)
+
+
 def test_config_rejects_scope_codes_that_cannot_be_published():
     with pytest.raises(ValueError, match="uppercase"):
         LiveConfig("football-data", competition="pl")

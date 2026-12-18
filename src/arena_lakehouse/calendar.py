@@ -18,6 +18,8 @@ from typing import Annotated, Iterable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from .schema import parse_precise_time
+
 SCHEMA_VERSION = "arena-provider-calendar-1.0"
 PHASES = ("past", "upcoming", "running")
 FILES = ("announcements.json", "occurrences.json", "sources.json", "quality.json")
@@ -41,13 +43,20 @@ class CalendarError(ValueError):
     """A bounded contract failure; messages never contain raw provider values."""
 
 
+class _MissingTimezone(ValueError):
+    """Only an unzoned date or clock can be retained as an unresolved start."""
+
+
 def _utc(value: str) -> str:
     if not isinstance(value, str) or len(value) > 100:
         raise ValueError("Expected an aware timestamp")
-    instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    instant = parse_precise_time(value)
     if instant.tzinfo is None or instant.utcoffset() is None:
-        raise ValueError("Expected an aware timestamp")
-    return instant.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+        raise _MissingTimezone("Expected an aware timestamp")
+    try:
+        return instant.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    except OverflowError as error:
+        raise ValueError("Timestamp is outside the supported UTC range") from error
 
 
 def _source_date(value: str | None) -> str | None:
@@ -350,9 +359,11 @@ def _business(raw: dict) -> dict:
     if dates["begin_at"] is not None:
         try:
             start = _utc(dates["begin_at"])
-        except ValueError:
+        except _MissingTimezone:
             if "T" in dates["begin_at"] or " " in dates["begin_at"]:
                 pending.add("start_time_timezone_unknown")
+        except ValueError:
+            raise CalendarError("Invalid calendar start timestamp") from None
     if start is None:
         pending.add("unresolved_start_time")
     results = raw.get("results")

@@ -109,6 +109,7 @@ def test_tbd_null_opponents_and_missing_clock_are_preserved(tmp_path):
 
 @pytest.mark.parametrize("clock,expected", [("2026-10-20", ["unresolved_start_time"]),
     ("2026-10-20T19:30:00", ["start_time_timezone_unknown", "unresolved_start_time"]),
+    ("2026-10-20T23:30:00.000000000-04:00", []),
     ("2026-10-20T23:30:00-04:00", [])])
 def test_source_date_and_unzoned_clock_never_become_midnight_utc(tmp_path, clock, expected):
     raw = dict(COMPLETE, status="not_started", begin_at=clock, results=[])
@@ -252,6 +253,9 @@ def test_bad_archive_envelope_phase_clock_and_page_bounds(tmp_path, change):
 
 @pytest.mark.parametrize("change", [lambda raw: raw.update(id=True), lambda raw: raw.update(id=-1),
     lambda raw: raw.update(name="x" * 1001), lambda raw: raw.update(begin_at="not a date"),
+    lambda raw: raw.update(begin_at="2026-10-05T18:00:00.0000001Z"),
+    lambda raw: raw.update(begin_at="2026-10-05T18:00:00-00:00:00.000001"),
+    lambda raw: raw.update(begin_at="0001-01-01T00:00:00+01:00"),
     lambda raw: raw.update(results=[dict(team_id=10, score=1.5)]),
     lambda raw: raw.update(results=[dict(team_id=10, score=True)]),
     lambda raw: raw.update(results={}), lambda raw: raw.update(number_of_games=True),
