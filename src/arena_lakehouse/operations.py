@@ -6,6 +6,7 @@ No cross-table atomicity is claimed: only a succeeded, verified run is readable.
 """
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -98,7 +99,14 @@ def _decode_payload(saved):
             fields[key] = value
         return fields
 
-    return json.loads(saved, object_pairs_hook=unique_fields)
+    def finite_number(token):
+        # Both explicit constants and valid JSON exponents can decode to infinity.
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError("Non-finite number in saved stage payload")
+        return value
+
+    return json.loads(saved, object_pairs_hook=unique_fields, parse_float=finite_number, parse_constant=finite_number)
 
 
 class StageLedger:

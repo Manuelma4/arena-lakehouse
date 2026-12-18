@@ -247,6 +247,21 @@ def test_ambiguous_saved_payload_never_reaches_a_reader_or_callback(tmp_path, ra
     assert ledger.pending() == run
 
 
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
+def test_nonfinite_saved_number_cannot_start_a_stage(tmp_path, number):
+    ledger = StageLedger(tmp_path)
+    run = ledger.create({"rows": [1.25]})
+    with ledger.connect() as db:
+        db.execute("UPDATE jobs SET payload=? WHERE run_id=?", ('{"rows": [' + number + ']}', run))
+    calls = []
+    with pytest.raises(ValueError, match="Non-finite"):
+        ledger.job(run)
+    with pytest.raises(ValueError, match="Non-finite"):
+        ledger.execute(run, dict.fromkeys(STAGES, calls.append))
+    assert not calls and not ledger.attempts(run)
+    assert ledger.pending() == run
+
+
 def test_stage_payload_is_checked_before_marking_the_run_started(tmp_path):
     ledger = StageLedger(tmp_path)
     run = ledger.create({})
