@@ -91,6 +91,9 @@ def bounded_window(records, start, end, max_events=100_000):
 
 
 def _decode_payload(saved):
+    if not isinstance(saved, str):
+        raise ValueError("Expected text in saved stage payload")
+
     def unique_fields(pairs):
         fields = {}
         for key, value in pairs:

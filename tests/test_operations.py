@@ -458,6 +458,24 @@ def test_latest_success_reads_one_row_and_releases_the_connection(tmp_path, monk
         opened[0].execute("SELECT 1")
 
 
+@pytest.mark.parametrize("payload", [None, b'{"events": []}', '{"events": [1e999]}'])
+def test_latest_success_rejects_corruption_without_falling_back(tmp_path, monkeypatch, payload):
+    ledger = StageLedger(tmp_path)
+    for event in ("first", "latest"):
+        run = ledger.create({"events": [event]})
+        ledger.execute(run, {stage: lambda _: None for stage in STAGES})
+    ledger.create({"events": ["pending"]})
+    with ledger._transaction() as db:
+        db.execute("UPDATE jobs SET payload=? WHERE run_id=?", (payload, run))
+
+    connection = ledger.connect()
+    monkeypatch.setattr(ledger, "connect", lambda: connection)
+    with pytest.raises(ValueError, match="saved stage payload"):
+        ledger.latest_success()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        connection.execute("SELECT 1")
+
+
 def test_stage_transactions_close_connections_after_commit_and_rollback(tmp_path, monkeypatch):
     opened = []
     connect = StageLedger.connect
