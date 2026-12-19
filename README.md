@@ -109,10 +109,14 @@ An observation at `12:00:00.000001Z` belongs to a later replay. An input at
 `13:00:00.000000001+01:00` falls between the two instants. Truncating it would
 move it into the noon result, so the reference ingest quarantines it.
 
+The cutoff `13:00:00+01:00` also denotes noon UTC. The parser rejects
+`13:00:00+00:60` even though Python normalizes the offset to one hour.
+Offset minutes and seconds must each be below 60.
+
 Run the [replay checks](tests/test_pipeline.py) in the development environment.
 
 ```bash
-python -m pytest -q tests/test_pipeline.py -k 'between_microseconds or compares_cutoff_instants'
+python -m pytest -q tests/test_pipeline.py -k 'between_microseconds or compares_cutoff_instants or offset_components'
 ```
 
 The synthetic cases cover both decimal separators, equivalent UTC offsets and

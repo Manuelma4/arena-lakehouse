@@ -176,6 +176,12 @@ def test_ingest_quarantines_observations_between_microseconds(tmp_path, separato
     assert [row["observed_at"] for row in rows] == ["2025-01-02T12:00:00.000000Z"]
 
 
+@pytest.mark.parametrize("offset", ["+00:60", "-0160", "+00:00:60", "-000060"])
+def test_cutoff_rejects_offset_components_that_roll_over(offset):
+    with pytest.raises(ValueError, match="UTC offset"):
+        latest([], "2025-01-02T12:00:00" + offset)
+
+
 def test_reference_replay_compares_cutoff_instants_at_microsecond_precision():
     raw = next(row for row in generate(20, faults=False) if row["status"] == "scheduled")
     first = MatchEvent.model_validate(dict(raw, observed_at="2025-01-02T12:00:00Z",
@@ -186,6 +192,7 @@ def test_reference_replay_compares_cutoff_instants_at_microsecond_precision():
     rows = [second, first]
     for cutoff in ("2025-01-02T12:00:00Z", "2025-01-02T14:00:00+02:00", "2025-01-02T07:00:00-05:00"):
         assert latest(rows, cutoff) == [first]
+    assert latest(rows, "2025-01-02T12:59:59+00:59:59") == [first]
     assert latest(rows, "2025-01-02T12:00:00.000001Z") == [second]
     assert latest(rows, "2025-01-02T12:00:00.000001000Z") == [second]
     with pytest.raises(ValueError, match="microsecond precision"):
