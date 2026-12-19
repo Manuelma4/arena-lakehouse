@@ -210,6 +210,28 @@ def test_retries_consume_durable_request_budget_and_denied_requests_never_send(t
     assert TOKEN not in json.dumps(first)
 
 
+def test_lower_limit_on_restart_keeps_requests_until_the_window_expires(tmp_path):
+    clock, attempts = Clock(), []
+
+    def unavailable(request):
+        attempts.append(request)
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(unavailable)) as client:
+        original = LiveWorker(tmp_path, LiveConfig("football-data", request_limit=2), client=client, clock=clock)
+        assert original.poll_once()["last_poll"]["requests"] == 2
+        restarted = LiveWorker(tmp_path, LiveConfig("football-data", request_limit=1), client=client, clock=clock)
+        clock.advance(59)
+        blocked = restarted.poll_once()
+        assert blocked["status"] == "quota_limited"
+        assert blocked["request_budget"] == dict(limit=1, window_seconds=60, used=2, remaining=0)
+        assert blocked["last_poll"]["requests"] == 0 and len(attempts) == 2
+        clock.advance(1)
+        resumed = restarted.poll_once()
+        assert resumed["last_poll"]["requests"] == 1 and len(attempts) == 3
+        assert resumed["request_budget"] == dict(limit=1, window_seconds=60, used=1, remaining=0)
+
+
 def test_server_retry_then_success_counts_both_requests(tmp_path):
     attempts = []
     def respond(request):

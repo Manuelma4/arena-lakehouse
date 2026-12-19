@@ -84,6 +84,13 @@ publication. A successful provider check, a source observation and a publication
 change have separate clocks. API polling and downstream Delta CDF are distinct
 from transaction-log CDC.
 
+Lowering the request limit on restart keeps prior attempts in the rolling
+window. For example, after two football-data requests, switching to one per
+minute can produce `used=2`, `limit=1` and `remaining=0` in `LIVE_STATUS.json`.
+Polling can send another request once usage falls below the new limit.
+Reproduce the 59- and 60-second boundaries offline with
+`python -m pytest -q tests/test_live.py -k lower_limit_on_restart`.
+
 The [paired publication contract](docs/provider-publication.md) binds canonical
 matches and their nullable source calendar in one recoverable capture. Unknown
 opponents or unconfirmed kickoff times remain calendar evidence. Conflicting
