@@ -232,6 +232,33 @@ def test_lower_limit_on_restart_keeps_requests_until_the_window_expires(tmp_path
         assert resumed["request_budget"] == dict(limit=1, window_seconds=60, used=1, remaining=0)
 
 
+@pytest.mark.parametrize(("provider", "window"), [("football-data", 60), ("pandascore", 3600)])
+def test_staggered_requests_expire_individually_after_restart(tmp_path, provider, window):
+    clock, attempts = Clock(), []
+
+    def unavailable(request):
+        attempts.append(clock())
+        if len(attempts) == 1:
+            clock.advance(10)
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(unavailable)) as client:
+        original = LiveWorker(tmp_path, LiveConfig(provider, request_limit=2), client=client, clock=clock)
+        original.poll_once()
+        assert attempts == [NOW, NOW + timedelta(seconds=10)]
+        restarted = LiveWorker(tmp_path, LiveConfig(provider, request_limit=1), client=client, clock=clock)
+        clock.advance(window - 10)
+        # Only the first request has expired. The second still exhausts the new limit.
+        for elapsed in (0, 9):
+            clock.advance(elapsed)
+            blocked = restarted.poll_once()
+            assert blocked["request_budget"] == dict(limit=1, window_seconds=window, used=1, remaining=0)
+            assert blocked["last_poll"]["requests"] == 0 and len(attempts) == 2
+        clock.advance(1)
+        assert restarted.poll_once()["last_poll"]["requests"] == 1
+        assert attempts[2:] == [NOW + timedelta(seconds=window + 10)]
+
+
 def test_server_retry_then_success_counts_both_requests(tmp_path):
     attempts = []
     def respond(request):

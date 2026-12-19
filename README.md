@@ -88,8 +88,10 @@ Lowering the request limit on restart keeps prior attempts in the rolling
 window. For example, after two football-data requests, switching to one per
 minute can produce `used=2`, `limit=1` and `remaining=0` in `LIVE_STATUS.json`.
 Polling can send another request once usage falls below the new limit.
-Reproduce the 59- and 60-second boundaries offline with
-`python -m pytest -q tests/test_live.py -k lower_limit_on_restart`.
+Each attempt expires separately. With attempts at seconds 0 and 10 and a
+new limit of one, the next request can go out at second 70 for football-data
+or second 3610 for PandaScore. Run both examples offline with
+`python -m pytest -q tests/test_live.py -k "lower_limit_on_restart or staggered_requests"`.
 
 The [paired publication contract](docs/provider-publication.md) binds canonical
 matches and their nullable source calendar in one recoverable capture. Unknown
