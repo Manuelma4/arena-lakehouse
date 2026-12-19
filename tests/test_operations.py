@@ -436,6 +436,28 @@ def test_collection_export_failure_does_not_advance_the_cursor(tmp_path, monkeyp
     assert ingested == ["fixture event"] * 2
 
 
+def test_latest_success_reads_one_row_and_releases_the_connection(tmp_path, monkeypatch):
+    ledger = StageLedger(tmp_path)
+    assert ledger.latest_success() is None
+    run_id = ledger.create({"events": ["first"]})
+    ledger.execute(run_id, {stage: lambda _: None for stage in STAGES})
+    expected = ledger.job(run_id)
+    ledger.create({"events": ["pending"]})
+    opened = []
+    connect = ledger.connect
+
+    def track():
+        db = connect()
+        opened.append(db)
+        return db
+
+    monkeypatch.setattr(ledger, "connect", track)
+    assert ledger.latest_success() == expected
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
+
+
 def test_stage_transactions_close_connections_after_commit_and_rollback(tmp_path, monkeypatch):
     opened = []
     connect = StageLedger.connect

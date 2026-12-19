@@ -166,9 +166,11 @@ class StageLedger:
         return row[0] if row else None
 
     def latest_success(self):
-        with self.connect() as db:
-            row = db.execute("SELECT run_id FROM jobs WHERE status='succeeded' ORDER BY rowid DESC LIMIT 1").fetchone()
-        return self.job(row[0]) if row else None
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM jobs WHERE status='succeeded' ORDER BY rowid DESC LIMIT 1").fetchone()
+        if row is None:
+            return None
+        return self._decode_job(dict(row))
 
     def create(self, payload):
         run_id = uuid.uuid4().hex
@@ -190,7 +192,10 @@ class StageLedger:
         return dict(row)
 
     def job(self, run_id):
-        result = self._job_row(run_id)
+        return self._decode_job(self._job_row(run_id))
+
+    @staticmethod
+    def _decode_job(result):
         result["payload"] = _decode_payload(result["payload"])
         return result
 
