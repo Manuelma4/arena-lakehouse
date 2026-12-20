@@ -282,6 +282,9 @@ class LiveLedger:
         cutoff = _utc(datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(seconds=config["window"]))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if type(poll_id) is not int or not db.execute(
+                    "SELECT 1 FROM polls WHERE id=? AND status='polling'", (poll_id,)).fetchone():
+                raise ValueError("Request reservation requires an active poll")
             last = db.execute("SELECT MAX(attempted_at) FROM requests").fetchone()[0]
             if last and now < last:
                 raise LiveFailure("clock_regression")

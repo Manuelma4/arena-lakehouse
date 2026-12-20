@@ -51,6 +51,20 @@ def requests_made(worker):
         return db.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
 
 
+def test_only_the_active_poll_can_spend_the_request_budget(tmp_path):
+    with client_for({}) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("football-data", request_limit=1), client=client, clock=Clock())
+        ledger = worker.ledger
+        now = "2026-10-06T12:00:00.000000Z"
+        stale = ledger.begin(now)
+        active = ledger.begin(now)
+        with pytest.raises(ValueError, match="active poll"):
+            ledger.reserve(stale, now)
+        assert requests_made(worker) == 0
+        ledger.reserve(active, now)
+        assert ledger.summary()["requests"] == 1
+
+
 def test_missing_credentials_is_explicit_without_requests_or_snapshot(tmp_path, monkeypatch):
     monkeypatch.delenv("FOOTBALL_DATA_TOKEN")
     clock = Clock()
