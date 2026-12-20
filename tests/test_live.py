@@ -783,3 +783,16 @@ def test_multi_competition_poll_must_fit_the_custom_request_budget():
     config = LiveConfig("football-data", competitions=("PL", "PD"), request_limit=2)
     assert config.source_scope["competition_codes"] == ["PL", "PD"]
     assert LiveConfig("football-data", request_limit=1).source_scope["competition_codes"] == ["PL"]
+
+
+def test_first_request_cannot_predate_its_poll(tmp_path):
+    with client_for({}) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("football-data", request_limit=1), client=client, clock=Clock())
+        ledger = worker.ledger
+        started = "2026-10-06T12:00:00.000000Z"
+        active = ledger.begin(started)
+        with pytest.raises(LiveFailure, match="clock_regression"):
+            ledger.reserve(active, "2026-10-06T11:59:59.999999Z")
+        assert requests_made(worker) == 0
+        ledger.reserve(active, started)
+        assert ledger.summary()["requests"] == 1
