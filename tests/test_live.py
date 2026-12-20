@@ -834,3 +834,42 @@ def test_omitting_football_scope_still_selects_pl(tmp_path, monkeypatch):
     monkeypatch.setattr(live, "LiveWorker", Worker)
     live.main()
     assert seen == [["PL"]]
+
+
+@pytest.mark.parametrize("event", ["begin", "request", "finish"])
+def test_restart_cannot_backdate_a_poll(tmp_path, event):
+    with client_for({}) as client:
+        config = LiveConfig("football-data")
+        ledger = LiveWorker(tmp_path, config, client=client, clock=Clock()).ledger
+        earlier = "2026-10-06T11:59:59.999999Z"
+        now = "2026-10-06T12:00:00.000000Z"
+        previous = ledger.begin(now if event == "begin" else earlier)
+        if event == "request":
+            ledger.reserve(previous, now)
+        if event == "finish":
+            ledger.finish(previous, now, "failed", "network_error")
+        restarted = LiveWorker(tmp_path, config, client=client, clock=Clock()).ledger
+        before = restarted.summary()
+        with pytest.raises(LiveFailure, match="clock_regression"):
+            restarted.begin(earlier)
+        assert restarted.summary() == before
+        assert restarted.begin(now) == previous + 1
+        assert restarted.summary()["poll_counts"]["interrupted"] == int(event != "finish")
+
+
+def test_cli_reports_clock_regression_without_publishing_a_new_attempt(tmp_path, monkeypatch, capsys):
+    from arena_lakehouse import live
+
+    with client_for({}) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock())
+        previous = worker.ledger.begin("2026-10-06T12:00:00.000001Z")
+        monkeypatch.setattr("sys.argv", ["arena-live", "--provider", "football-data", "--workspace", str(tmp_path)])
+        monkeypatch.setattr(live, "load_dotenv", lambda *a, **kw: None)
+        monkeypatch.setattr(live, "LiveWorker", lambda workspace, config: worker)
+        with pytest.raises(SystemExit) as exc:
+            live.main()
+        assert exc.value.code == 1
+        assert capsys.readouterr().err == "Live polling stopped: clock_regression\n"
+        assert worker.ledger.summary()["last"]["id"] == previous
+        assert requests_made(worker) == 0
+        assert not (worker.snapshots / "LIVE_STATUS.json").exists()

@@ -132,7 +132,12 @@ The required `arena-live-status-1.0` fields are:
 | `capabilities` | Free tier, `polled_rest`, fixtures/results, provider delay and no in-game round feed |
 | `request_budget` | Limit, rolling window seconds, used reservations and remaining slots |
 
-Clock strings use fixed microseconds and UTC `Z`. A successful check clock and a
+Clock strings use fixed microseconds and UTC `Z`. If a new poll would start
+before the last poll started or finished, or before the latest request,
+`arena-live` exits with status 1 and `clock_regression`. The previous poll
+stays intact. Retry once the clock catches up. Equal timestamps are valid.
+
+A successful check clock and a
 dataset's observation cutoff are distinct; newer checks do not rewrite old evidence.
 `source_scope` is `{kind:"competition_list", competition_codes:[...], phases:[],
 pages:1}` for football and `{kind:"match_phases", competition_codes:[],

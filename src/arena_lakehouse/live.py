@@ -173,8 +173,15 @@ class LiveLedger:
 
     def begin(self, now):
         with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM publication_intents WHERE phase='prepared'").fetchone():
                 raise LiveFailure("publication_failed")
+            # Check the durable clocks before interrupting an earlier worker.
+            last = db.execute("SELECT started_at,finished_at FROM polls ORDER BY id DESC LIMIT 1").fetchone()
+            if last:
+                request = db.execute("SELECT MAX(attempted_at) FROM requests").fetchone()[0]
+                if now < max(last["started_at"], last["finished_at"] or "", request or ""):
+                    raise LiveFailure("clock_regression")
             db.execute("UPDATE polls SET status='interrupted',finished_at=?,error_code='worker_interrupted' "
                        "WHERE status='polling'", (now,))
             return db.execute("INSERT INTO polls(started_at,status) VALUES (?,'polling')", (now,)).lastrowid
@@ -658,6 +665,8 @@ def main():
     try:
         for status in worker.run(args.cycles, forever=args.forever):
             print(json.dumps(status, indent=2, allow_nan=False), flush=True)
+    except LiveFailure as error:
+        parser.exit(1, f"Live polling stopped: {error.code}\n")
     except KeyboardInterrupt:
         # No exception details or credentials are printed; publication remains
         # selected while an interrupted in-flight poll is recorded explicitly.
