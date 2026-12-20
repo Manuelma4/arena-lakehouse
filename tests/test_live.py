@@ -51,6 +51,35 @@ def requests_made(worker):
         return db.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
 
 
+def test_poll_summary_uses_one_read_snapshot_across_a_concurrent_restart(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    with client_for({}) as client:
+        ledger = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock()).ledger
+        now = "2026-10-06T12:00:00.000000Z"
+        first = ledger.begin(now)
+        connect = ledger.connect
+        writer = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock()).ledger
+        with closing(connect()) as reader:
+            reader.execute("PRAGMA journal_mode=WAL")
+            restarted = []
+
+            def restart(sql):
+                if not restarted and sql.startswith("SELECT * FROM polls ORDER BY"):
+                    restarted.append(writer.begin(now))
+
+            reader.set_trace_callback(restart)
+            with monkeypatch.context() as patch:
+                patch.setattr(ledger, "connect", lambda: reader)
+                snapshot = ledger.summary()
+        assert restarted == [first + 1]
+        assert snapshot["poll_counts"]["attempted"] == 1
+        assert snapshot["last"]["id"] == first
+        current = ledger.summary()
+        assert current["poll_counts"]["interrupted"] == 1
+        assert current["last"]["id"] == restarted[0]
+
+
 def test_only_the_active_poll_can_spend_the_request_budget(tmp_path):
     with client_for({}) as client:
         worker = LiveWorker(tmp_path, LiveConfig("football-data", request_limit=1), client=client, clock=Clock())

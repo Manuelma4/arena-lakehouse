@@ -299,6 +299,8 @@ class LiveLedger:
 
     def summary(self):
         with closing(self.connect()) as db:
+            # A restart can commit between SELECTs. Pin every row to the same poll history.
+            db.execute("BEGIN")
             counts = dict(db.execute("SELECT status,COUNT(*) FROM polls GROUP BY status"))
             last = db.execute("SELECT * FROM polls ORDER BY id DESC LIMIT 1").fetchone()
             success = db.execute("SELECT * FROM polls WHERE status='succeeded' ORDER BY id DESC LIMIT 1").fetchone()
