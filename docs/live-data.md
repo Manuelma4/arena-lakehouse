@@ -35,6 +35,10 @@ arena-live --workspace data/live-local --provider pandascore \
   --pages 1 --cycles 3 --interval 60 --env-file .env
 ```
 
+Omit both competition options to poll PL with football-data. An explicit
+empty code, a repeated code or either competition option with PandaScore
+exits with code 2 before the worker reads credentials or creates a workspace.
+
 Use 1..100 cycles, an interval of 30..86,400 seconds, and 1..10 PandaScore pages.
 The interval is a minimum wait between completed polls within the worker loop.
 Each PandaScore page requests past, upcoming and running lists, so one page

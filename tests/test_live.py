@@ -796,3 +796,41 @@ def test_first_request_cannot_predate_its_poll(tmp_path):
         assert requests_made(worker) == 0
         ledger.reserve(active, started)
         assert ledger.summary()["requests"] == 1
+
+
+@pytest.mark.parametrize(("provider", "scope"), [
+    ("football-data", ["--competitions", ""]),
+    ("football-data", ["--competition", ""]),
+    ("football-data", ["--competitions", "PL,PL"]),
+    ("pandascore", ["--competition", "PL"]),
+    ("pandascore", ["--competitions", "PL,PD"]),
+])
+def test_bad_live_scope_stops_before_reading_credentials(tmp_path, monkeypatch, provider, scope):
+    from arena_lakehouse import live
+
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr("sys.argv", ["arena-live", "--provider", provider, "--workspace", str(workspace), *scope])
+    monkeypatch.setattr(live, "load_dotenv", lambda *a, **kw: pytest.fail("unexpected credential read"))
+    with pytest.raises(SystemExit) as exc:
+        live.main()
+    assert exc.value.code == 2
+    assert not workspace.exists()
+
+
+def test_omitting_football_scope_still_selects_pl(tmp_path, monkeypatch):
+    from arena_lakehouse import live
+
+    seen = []
+    monkeypatch.setattr("sys.argv", ["arena-live", "--provider", "football-data", "--workspace", str(tmp_path)])
+    monkeypatch.setattr(live, "load_dotenv", lambda *a, **kw: None)
+
+    class Worker:
+        def __init__(self, workspace, config):
+            seen.append(config.source_scope["competition_codes"])
+
+        def run(self, cycles, forever):
+            return []
+
+    monkeypatch.setattr(live, "LiveWorker", Worker)
+    live.main()
+    assert seen == [["PL"]]

@@ -629,7 +629,7 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--provider", choices=tuple(PROVIDERS), required=True)
     scope = parser.add_mutually_exclusive_group()
-    scope.add_argument("--competition", default="PL")
+    scope.add_argument("--competition", help="Single football competition (default PL)")
     scope.add_argument("--competitions", help="Comma-separated football scope, e.g. PL,PD,BL1,SA,FL1,BSA")
     parser.add_argument("--pages", type=int, default=1)
     mode = parser.add_mutually_exclusive_group()
@@ -638,16 +638,22 @@ def main():
     parser.add_argument("--interval", type=int, default=60)
     parser.add_argument("--env-file", type=Path)
     args = parser.parse_args()
+    if not 1 <= args.cycles <= 100:
+        parser.error("cycles must be between 1 and 100")
+    if args.provider != "football-data" and (args.competition is not None or args.competitions is not None):
+        parser.error("Competition options require --provider football-data")
+    competition = "PL" if args.competition is None else args.competition
+    competitions = tuple(args.competitions.split(",")) if args.competitions is not None else None
+    try:
+        config = LiveConfig(args.provider, competition, args.pages, args.interval, competitions=competitions)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.env_file:
         if not args.env_file.is_file():
             parser.error("The selected local credential file does not exist")
         load_dotenv(args.env_file, override=True)
     else:
         load_dotenv(Path.cwd() / ".env", override=False)
-    if not 1 <= args.cycles <= 100:
-        parser.error("cycles must be between 1 and 100")
-    competitions = tuple(args.competitions.split(",")) if args.competitions else None
-    config = LiveConfig(args.provider, args.competition, args.pages, args.interval, competitions=competitions)
     worker = LiveWorker(args.workspace, config)
     try:
         for status in worker.run(args.cycles, forever=args.forever):
