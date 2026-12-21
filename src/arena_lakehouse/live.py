@@ -330,9 +330,13 @@ class BudgetClient:
         self.last_error_code = None
 
     def get(self, url, **kwargs):
-        parts = urlsplit(url)
-        if (parts.scheme != "https" or parts.hostname != PROVIDERS[self.ledger.config.provider]["host"]
-                or parts.username or parts.password or parts.query or parts.fragment):
+        host = PROVIDERS[self.ledger.config.provider]["host"]
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            raise LiveFailure("invalid_endpoint") from None
+        if (parts.scheme != "https" or parts.netloc.lower() not in (host, f"{host}:443")
+                or parts.query or parts.fragment):
             raise LiveFailure("invalid_endpoint")
         request_id = self.ledger.reserve(self.poll_id, _utc(self.clock()))
         self.last_error_code = None

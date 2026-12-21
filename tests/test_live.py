@@ -873,3 +873,23 @@ def test_cli_reports_clock_regression_without_publishing_a_new_attempt(tmp_path,
         assert worker.ledger.summary()["last"]["id"] == previous
         assert requests_made(worker) == 0
         assert not (worker.snapshots / "LIVE_STATUS.json").exists()
+
+
+@pytest.mark.parametrize("authority", [
+    "api.football-data.org:8443", "api.football-data.org:abc",
+    "@api.football-data.org", "api.football-data.org:", "[broken",
+])
+def test_invalid_authority_rejected_before_spending_budget(tmp_path, authority):
+    from arena_lakehouse.live import BudgetClient
+
+    sent = []
+    with httpx.Client(transport=httpx.MockTransport(
+            lambda request: sent.append(request.url) or httpx.Response(200))) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock())
+        poll = worker.ledger.begin("2026-10-06T12:00:00.000000Z")
+        budget = BudgetClient(client, worker.ledger, poll, Clock())
+        with pytest.raises(LiveFailure, match="invalid_endpoint"):
+            budget.get(f"https://{authority}/v4/competitions/PL/matches")
+        assert not sent and requests_made(worker) == 0
+        assert budget.get("https://api.football-data.org:443/v4/competitions/PL/matches").status_code == 200
+        assert len(sent) == requests_made(worker) == 1
