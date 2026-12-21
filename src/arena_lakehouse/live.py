@@ -257,7 +257,7 @@ class LiveLedger:
             raise ValueError("Invalid provider row rejection context")
         with closing(self.connect()) as db, db:
             changed = db.execute("UPDATE polls SET finished_at=?,status=?,error_code=?,source_rows=?,changed_rows=?,"
-                       "unsupported_rows=?,snapshot=?,snapshot_changed=? WHERE id=? AND status!='succeeded'",
+                       "unsupported_rows=?,snapshot=?,snapshot_changed=? WHERE id=? AND status='polling'",
                        (now, status, error, source_rows, changed_rows, unsupported_rows, snapshot,
                         int(snapshot_changed), poll_id)).rowcount
             if rejection is not None:

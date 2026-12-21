@@ -193,3 +193,20 @@ def test_canonical_failure_preserves_pandascore_page_local_index(tmp_path, monke
     assert record["archive_sha256"] == hashlib.sha256(body).hexdigest()
     assert json.loads(body)["payload"][record["row_index"]]["id"] == 202
     assert not (tmp_path / "cursor.json").exists()
+
+
+@pytest.mark.parametrize("outcome", ["failed", "interrupted", "quota_limited", "awaiting_credentials"])
+def test_late_result_cannot_overwrite_a_terminal_poll(tmp_path, outcome):
+    ledger = LiveLedger(tmp_path / "live.db", LiveConfig("football-data"))
+    now = NOW.isoformat()
+    poll = ledger.begin(now)
+    if outcome == "interrupted":
+        ledger.interrupt(now)
+    else:
+        ledger.finish(poll, now, outcome, "network_error" if outcome == "failed" else outcome)
+    before = ledger.summary()
+    ledger.finish(poll, now, "failed", "worker_error")
+    assert ledger.summary() == before
+    with pytest.raises(ValueError, match="Missing failed"):
+        ledger.finish(poll, now, "failed", "invalid_provider_payload", rejection=rejection())
+    assert ledger.rejected_row(poll) is None
