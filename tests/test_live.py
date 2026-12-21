@@ -893,3 +893,39 @@ def test_invalid_authority_rejected_before_spending_budget(tmp_path, authority):
         assert not sent and requests_made(worker) == 0
         assert budget.get("https://api.football-data.org:443/v4/competitions/PL/matches").status_code == 200
         assert len(sent) == requests_made(worker) == 1
+
+
+@pytest.mark.parametrize("event", ["stop", "finish", "ctrl_c"])
+def test_terminal_clock_cannot_predate_a_request(tmp_path, event, monkeypatch, capsys):
+    from arena_lakehouse import live
+
+    with client_for({}) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock())
+        ledger = worker.ledger
+        poll = ledger.begin("2026-10-06T11:59:30.000000Z")
+        latest = "2026-10-06T12:00:30.000000Z"
+        ledger.reserve(poll, latest)
+        before = ledger.summary()
+        if event == "ctrl_c":
+            def cancel(*args, **kwargs):
+                raise KeyboardInterrupt
+
+            monkeypatch.setattr("sys.argv", ["arena-live", "--provider", "football-data", "--workspace", str(tmp_path)])
+            monkeypatch.setattr(live, "load_dotenv", lambda *a, **kw: None)
+            monkeypatch.setattr(live, "LiveWorker", lambda workspace, config: worker)
+            monkeypatch.setattr(worker, "run", cancel)
+            with pytest.raises(SystemExit) as exc:
+                live.main()
+            assert exc.value.code == 1
+            assert capsys.readouterr().err == "Live polling stopped: clock_regression\n"
+        else:
+            with pytest.raises(LiveFailure, match="clock_regression"):
+                if event == "stop":
+                    worker.stop()
+                else:
+                    ledger.finish(poll, "2026-10-06T12:00:00.000000Z", "failed", "network_error")
+        assert ledger.summary() == before
+        assert requests_made(worker) == 1
+        assert not (worker.snapshots / "LIVE_STATUS.json").exists()
+        ledger.interrupt(latest)
+        assert ledger.summary()["last"]["finished_at"] == latest

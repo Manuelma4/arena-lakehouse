@@ -377,3 +377,24 @@ def test_standalone_snapshot_default_and_candidate_selection(tmp_path):
     assert candidate.is_dir() and not (output / "LATEST").exists()
     selected = export_snapshot(worker.pipeline, output, with_predictions=False, generated_at=clock())
     assert (output / "LATEST").read_text().strip() == selected.name
+
+
+def test_backdated_recovery_preserves_the_prepared_intent(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "prepare", crash_after(ledger.prepare))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        pending, before = ledger.prepared(), ledger.summary()
+        earlier = "2026-10-06T11:59:59.999999Z"
+        with pytest.raises(live.LiveFailure, match="clock_regression"):
+            ledger.complete_publication(pending["poll_id"], earlier, pending["intent"])
+        with pytest.raises(live.LiveFailure, match="clock_regression"):
+            ledger.recovery_failure(earlier, "publication_failed")
+        assert ledger.prepared() == pending and ledger.summary() == before
+        clock.advance()
+        assert worker.poll_once()["status"] == "empty"
+        assert requests == ["past", "upcoming", "running"]
