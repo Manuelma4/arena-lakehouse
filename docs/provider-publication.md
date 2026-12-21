@@ -105,6 +105,10 @@ immediately before its swap. If it has already been selected, recovery requires
 exact agreement with the durable intended selector and preserves its bytes,
 fingerprint, and `selected_at`. A crash after selection but before ledger, status,
 or compatibility-pointer completion therefore converges on the same publication.
+The ledger can record success only at or after the persisted `selected_at`.
+If the clock moves backwards after the swap, the selector can already be
+visible while completion is pending. Once the clock catches up, recovery
+finishes the same poll without fetching the provider data again.
 A completed ledger success is not downgraded by a later status write failure.
 Tampered recovery evidence remains failed and pending, with no new provider call.
 
@@ -134,8 +138,10 @@ wrong metadata types, before any canonical ingest; it does not silently relabel
 malformed input as unsupported.
 
 `LATEST`, `CALENDAR_LATEST`, and `LIVE_STATUS.json` are compatibility views. The
-status schema remains `arena-live-status-1.0`; it does not carry the pair's poll ID.
-Those independent views cannot establish collection alignment for new readers.
+`arena-live-status-1.0` field `poll_id` identifies the latest attempt. It is
+null before the first poll and can differ from the selected poll after a
+failure. Use the selector for the published pair. A matching ID alone cannot
+confirm that the ledger has finished recording the selection.
 The protocol supplies atomic selector visibility and process-crash recovery,
 not provider authenticity, a filesystem-wide transaction, or a guarantee against
 storage hardware/power loss.

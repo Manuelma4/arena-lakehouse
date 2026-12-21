@@ -231,6 +231,10 @@ class LiveLedger:
             previous = db.execute("SELECT status,finished_at FROM polls WHERE id=?", (poll_id,)).fetchone()
             if previous and previous["status"] == "succeeded":
                 now = previous["finished_at"]
+            # The selector is already visible. Keep its intent for recovery
+            # if the clock moved backwards between selection and completion.
+            if now < intent["selection"]["selected_at"]:
+                raise LiveFailure("clock_regression")
             db.execute("UPDATE polls SET finished_at=?,status='succeeded',error_code=NULL,source_rows=?,"
                        "changed_rows=?,unsupported_rows=?,snapshot=?,snapshot_changed=? WHERE id=?",
                        (now, metrics["source_rows"], metrics["changed_rows"], metrics["unsupported_rows"],

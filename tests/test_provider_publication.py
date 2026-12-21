@@ -398,3 +398,32 @@ def test_backdated_recovery_preserves_the_prepared_intent(tmp_path, monkeypatch)
         clock.advance()
         assert worker.poll_once()["status"] == "empty"
         assert requests == ["past", "upcoming", "running"]
+
+
+def test_clock_reversal_after_selection_cannot_confirm_early_success(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        commit = live.commit_selection
+
+        def reverse_clock(*args, **kwargs):
+            clock.advance()
+            selected = commit(*args, **kwargs)
+            clock.value -= timedelta(seconds=1)
+            return selected
+
+        with monkeypatch.context() as patch:
+            patch.setattr(live, "commit_selection", reverse_clock)
+            status = worker.poll_once()
+        assert status["status"] == "degraded"
+        assert status["last_success_at"] is None
+        pending = worker.ledger.prepared()
+        assert pending is not None
+        clock.advance()
+        selected = selection(worker, clock)
+        assert selected == pending["intent"]["selection"]
+        recovered = worker.poll_once()
+        assert recovered["status"] == "empty"
+        assert recovered["last_success_at"] >= selected["selected_at"]
+        assert selection(worker, clock) == selected and worker.ledger.prepared() is None
+        assert requests == ["past", "upcoming", "running"]
