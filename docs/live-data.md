@@ -80,6 +80,19 @@ polls do not reset the budget. Other tools, separate base workspaces and account
 activity outside this worker are not included: use one centrally scheduled
 workspace per provider/account and leave headroom when sharing an account.
 
+### Diagnosing a missing request
+
+| Worker error | Was a slot reserved for this GET? | What to check |
+| --- | --- | --- |
+| `invalid_endpoint` | No | The connector must use HTTPS on the configured host, with no port or explicit port 443. Pass query parameters separately. Embedded credentials, query strings and fragments are rejected. |
+| `quota_exhausted` | No | Check the local rolling window, including retries. Wait for the oldest reservation to expire. |
+| `provider_rate_limited` | Yes | The provider returned HTTP 429. Check other clients sharing the account. |
+| `network_timeout` | Yes | A timeout leaves the reservation in place even if no response arrived. |
+
+These answers apply to one attempt. Earlier requests in the same poll still
+count. To check the boundaries offline from the repository root, run
+`python -m pytest -q tests/test_live.py -k 'invalid_authority or retries_consume or staggered_requests'`.
+
 Successful responses are archived before interpretation by the existing adapter.
 The conservative common observation clock is sampled after all requested responses
 arrive, never inferred from a historical kickoff. Football completion currently
