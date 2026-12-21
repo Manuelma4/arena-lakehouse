@@ -929,3 +929,47 @@ def test_terminal_clock_cannot_predate_a_request(tmp_path, event, monkeypatch, c
         assert not (worker.snapshots / "LIVE_STATUS.json").exists()
         ledger.interrupt(latest)
         assert ledger.summary()["last"]["finished_at"] == latest
+
+
+@pytest.mark.parametrize("first_result", [{"status_code": 200}, {"error": "network_timeout"},
+                                          {"status_code": 429, "error": "provider_rate_limited"}])
+def test_request_outcome_survives_duplicate_delivery(tmp_path, first_result):
+    with client_for({}) as client:
+        ledger = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock()).ledger
+        now = "2026-10-06T12:00:00.000000Z"
+        request = ledger.reserve(ledger.begin(now), now)
+        ledger.request_result(request, **first_result)
+        with pytest.raises(ValueError, match="pending request"):
+            ledger.request_result(request, status_code=503, error="provider_unavailable")
+        with ledger.connect() as db:
+            row = db.execute("SELECT status_code, error_code FROM requests WHERE id=?", (request,)).fetchone()
+        assert tuple(row) == (first_result.get("status_code"), first_result.get("error"))
+        assert ledger.budget(now)["used"] == 1
+
+
+def test_restarted_poll_cannot_complete_an_interrupted_request(tmp_path):
+    with client_for({}) as client:
+        ledger = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock()).ledger
+        now = "2026-10-06T12:00:00.000000Z"
+        stale = ledger.reserve(ledger.begin(now), now)
+        active = ledger.reserve(ledger.begin(now), now)
+        with pytest.raises(ValueError, match="pending request"):
+            ledger.request_result(stale, status_code=200)
+        ledger.request_result(active, status_code=200)
+        with ledger.connect() as db:
+            rows = db.execute("SELECT status_code, error_code FROM requests ORDER BY id").fetchall()
+        assert [tuple(row) for row in rows] == [(None, None), (200, None)]
+        assert ledger.budget(now)["used"] == 2
+
+
+def test_request_result_needs_an_integer_id_and_an_outcome(tmp_path):
+    with client_for({}) as client:
+        ledger = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock()).ledger
+        now = "2026-10-06T12:00:00.000000Z"
+        request = ledger.reserve(ledger.begin(now), now)
+        for alias in (True, str(request), float(request)):
+            with pytest.raises(ValueError):
+                ledger.request_result(alias, status_code=200)
+        with pytest.raises(ValueError):
+            ledger.request_result(request)
+        ledger.request_result(request, status_code=204)

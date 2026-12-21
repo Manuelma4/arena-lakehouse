@@ -84,6 +84,11 @@ publication. A successful provider check, a source observation and a publication
 change have separate clocks. API polling and downstream Delta CDF are distinct
 from transaction-log CDC.
 
+A request reservation counts against quota even if the worker stops before
+it records a response. Only an active poll can record the first outcome for
+that reservation. A duplicate response cannot overwrite a timeout, and a
+late response cannot complete a request from an interrupted poll.
+
 Lowering the request limit on restart keeps prior attempts in the rolling
 window. For example, after two football-data requests, switching to one per
 minute can produce `used=2`, `limit=1` and `remaining=0` in `LIVE_STATUS.json`.

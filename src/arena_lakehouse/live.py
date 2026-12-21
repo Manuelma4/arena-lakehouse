@@ -314,8 +314,18 @@ class LiveLedger:
             return db.execute("INSERT INTO requests(poll_id,attempted_at) VALUES (?,?)", (poll_id, now)).lastrowid
 
     def request_result(self, request_id, status_code=None, error=None):
+        if type(request_id) is not int or (status_code is None and error is None):
+            raise ValueError("A request result requires an integer ID and an outcome")
         with closing(self.connect()) as db, db:
-            db.execute("UPDATE requests SET status_code=?,error_code=? WHERE id=?", (status_code, error, request_id))
+            # Check ownership and completion in the same write as the result.
+            changed = db.execute(
+                "UPDATE requests SET status_code=?,error_code=? "
+                "WHERE id=? AND status_code IS NULL AND error_code IS NULL "
+                "AND EXISTS (SELECT 1 FROM polls WHERE polls.id=requests.poll_id AND status='polling')",
+                (status_code, error, request_id),
+            ).rowcount
+            if changed != 1:
+                raise ValueError("Expected a pending request in an active poll")
 
     def summary(self):
         with closing(self.connect()) as db:
