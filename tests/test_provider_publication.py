@@ -416,6 +416,7 @@ def test_clock_reversal_after_selection_cannot_confirm_early_success(tmp_path, m
             patch.setattr(live, "commit_selection", reverse_clock)
             status = worker.poll_once()
         assert status["status"] == "degraded"
+        assert status["last_error_code"] == "clock_regression"
         assert status["last_success_at"] is None
         pending = worker.ledger.prepared()
         assert pending is not None

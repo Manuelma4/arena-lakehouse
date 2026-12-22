@@ -531,6 +531,8 @@ class LiveWorker:
                 except (PublicationError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                     pass
             return status
+        except LiveFailure:
+            raise
         except Exception:
             raise LiveFailure("publication_failed") from None
 
