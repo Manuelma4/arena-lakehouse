@@ -420,6 +420,14 @@ def test_clock_reversal_after_selection_cannot_confirm_early_success(tmp_path, m
         assert status["last_success_at"] is None
         pending = worker.ledger.prepared()
         assert pending is not None
+        # Restart before the clock catches up. The same selection is still pending.
+        pointer = worker.snapshots / "CURRENT_PUBLICATION.json"
+        original = pointer.read_bytes()
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        retry = worker.poll_once()
+        assert retry["last_error_code"] == "clock_regression"
+        assert retry["poll_counts"]["attempted"] == 1 and retry["last_success_at"] is None
+        assert worker.ledger.prepared() == pending and pointer.read_bytes() == original
         clock.advance()
         selected = selection(worker, clock)
         assert selected == pending["intent"]["selection"]

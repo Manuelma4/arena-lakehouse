@@ -473,17 +473,27 @@ class LiveWorker:
                     temporary.replace(target)
 
     def _finish_prepared(self, row):
-        intent = validate_intent(self.root, row["intent"], now=self.clock(), started_at=row["started_at"])
+        now = self.clock()
+        selection = row["intent"].get("selection")
+        # A restart may still be behind the durable selection. Verify the
+        # evidence at its recorded time, but never commit against that clock.
+        ahead = selection is not None and selection["selected_at"] > _utc(now)
+        check_at = datetime.fromisoformat(selection["selected_at"].replace("Z", "+00:00")) if ahead else now
+        intent = validate_intent(self.root, row["intent"], now=check_at, started_at=row["started_at"])
         candidate, poll_id = intent["candidate"], row["poll_id"]
         if candidate["poll_id"] != poll_id or candidate["source_scope"] != self.config.source_scope:
             raise PublicationError("Recovery poll or source scope mismatch")
-        selected = current_publication(self.root, now=self.clock())
+        selected = current_publication(self.root, now=check_at)
         already_selected = selected is not None and selected["poll_id"] == poll_id
         if already_selected:
             if selected != intent["selection"]:
                 raise PublicationError("Selected publication differs from durable intent")
         elif (selected["fingerprint"] if selected else None) != intent["previous_fingerprint"]:
             raise PublicationError("Publication authority changed during recovery")
+        if ahead:
+            if not already_selected:
+                raise PublicationError("Future selection is not visible")
+            raise LiveFailure("clock_regression")
         # Cursor commits are idempotent and do not create source observations.
         for cursor in intent["cursors"]:
             path = self.root / cursor["basename"]
