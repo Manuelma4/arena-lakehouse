@@ -436,3 +436,63 @@ def test_clock_reversal_after_selection_cannot_confirm_early_success(tmp_path, m
         assert recovered["last_success_at"] >= selected["selected_at"]
         assert selection(worker, clock) == selected and worker.ledger.prepared() is None
         assert requests == ["past", "upcoming", "running"]
+
+
+@pytest.mark.parametrize("before_request", [False, True])
+def test_recovery_keeps_prior_success_until_confirmation(tmp_path, monkeypatch, before_request):
+    clock, requests, rows = Clock(), [], [copy.deepcopy(RESOLVED)]
+    config = LiveConfig("pandascore")
+    with panda_client(rows, requests) as client:
+        worker = LiveWorker(tmp_path, config, client=client, clock=clock)
+        previous = worker.poll_once()
+        assert previous["status"] == "ready"
+        first = selection(worker, clock)
+        rows[:] = [copy.deepcopy(UNRESOLVED)]
+        clock.advance()
+        commit = live.commit_selection
+
+        def reverse_clock(*args, **kwargs):
+            if not before_request:
+                clock.advance()
+            selected = commit(*args, **kwargs)
+            clock.value -= timedelta(seconds=1)
+            return selected
+
+        with monkeypatch.context() as patch:
+            patch.setattr(live, "commit_selection", reverse_clock)
+            if before_request:
+                with pytest.raises(live.LiveFailure, match="clock_regression"):
+                    worker.poll_once()
+            else:
+                assert worker.poll_once()["last_error_code"] == "clock_regression"
+        pending = worker.ledger.prepared()["intent"]["selection"]
+        assert pending["canonical"] == first["canonical"] and pending["calendar"] != first["calendar"]
+        worker = LiveWorker(tmp_path, config, client=client, clock=clock)
+        status_path = worker.snapshots / "LIVE_STATUS.json"
+        status = json.loads(status_path.read_bytes())
+        for field in ("last_success_at", "last_change_at", "latest_snapshot"):
+            assert status[field] == previous[field]
+        if before_request:
+            # Even recording failure would predate the most recent request.
+            assert status["status"] == "polling"
+            with pytest.raises(live.LiveFailure, match="clock_regression"):
+                worker.poll_once()
+        else:
+            assert status["status"] == "degraded"
+            assert worker.poll_once()["last_error_code"] == "clock_regression"
+        assert json.loads(status_path.read_bytes()) == status
+
+        clock.value += timedelta(seconds=1)
+        assert live._utc(clock()) == pending["selected_at"]
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_legacy_pointers", crash_after(worker._legacy_pointers))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        assert worker.ledger.summary()["last"]["finished_at"] == pending["selected_at"]
+        clock.advance()
+        worker = LiveWorker(tmp_path, config, client=client, clock=clock)
+        recovered = worker.poll_once()
+        assert recovered["status"] == "ready" and recovered["poll_counts"]["attempted"] == 2
+        assert recovered["last_success_at"] == pending["selected_at"]
+        assert selection(worker, clock) == pending and worker.ledger.prepared() is None
+        assert requests == ["past", "upcoming", "running"] * 2

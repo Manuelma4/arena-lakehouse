@@ -107,9 +107,18 @@ fingerprint, and `selected_at`. A crash after selection but before ledger, statu
 or compatibility-pointer completion therefore converges on the same publication.
 The ledger can record success only at or after the persisted `selected_at`.
 If the clock moves backwards after the swap, the selector can already be
-visible while completion is pending. The failed attempt reports
-`clock_regression` in `LIVE_STATUS.json`. Once the clock catches up, recovery
-finishes the same poll without fetching the provider data again.
+visible while completion is pending. Check how far the clock moved back.
+
+- At or after the last request but before selection time, the worker can
+  record a failed attempt. `LIVE_STATUS.json` reports `clock_regression`
+  and retains the previous successful snapshot and its timestamps.
+- Before the last request, even a failure would be backdated. The worker
+  raises `LiveFailure("clock_regression")` and the status can still say
+  `polling`. Check the worker error before treating that status as progress.
+
+Once the clock catches up, recovery finishes the same poll without fetching
+the provider data again. If another restart interrupts compatibility pointer
+updates, recovery keeps the recorded success time instead of the restart time.
 A completed ledger success is not downgraded by a later status write failure.
 Tampered recovery evidence remains failed and pending, with no new provider call.
 
