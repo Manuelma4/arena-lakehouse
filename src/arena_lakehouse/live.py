@@ -173,6 +173,12 @@ class LiveLedger:
         return db
 
     @staticmethod
+    def _check_poll_id(poll_id):
+        # SQLite can bind True, 1.0 and "1" to the same INTEGER primary key.
+        if type(poll_id) is not int or not 1 <= poll_id <= 2**63 - 1:
+            raise ValueError("Expected a positive integer poll ID")
+
+    @staticmethod
     def _check_clock(db, now):
         last = db.execute("SELECT started_at,finished_at FROM polls ORDER BY id DESC LIMIT 1").fetchone()
         if last:
@@ -191,6 +197,7 @@ class LiveLedger:
             return db.execute("INSERT INTO polls(started_at,status) VALUES (?,'polling')", (now,)).lastrowid
 
     def prepare(self, poll_id, value):
+        self._check_poll_id(poll_id)
         body = canonical(checked(Intent, value))
         if len(body) > MAX_INTENT_BYTES:
             raise PublicationError("Recovery intent byte bound exceeded")
@@ -199,6 +206,7 @@ class LiveLedger:
                        (poll_id, body.decode(), sha256(body)))
 
     def update_selection(self, poll_id, value):
+        self._check_poll_id(poll_id)
         body = canonical(checked(Intent, value))
         if len(body) > MAX_INTENT_BYTES:
             raise PublicationError("Recovery intent byte bound exceeded")
@@ -224,6 +232,7 @@ class LiveLedger:
         return row
 
     def complete_publication(self, poll_id, now, intent):
+        self._check_poll_id(poll_id)
         metrics, candidate = intent["metrics"], intent["candidate"]
         snapshot = candidate["canonical"]["basename"] if candidate["canonical"] else None
         with closing(self.connect()) as db, db:
@@ -242,6 +251,7 @@ class LiveLedger:
                         snapshot, int(metrics["snapshot_changed"]), poll_id))
 
     def acknowledge_publication(self, poll_id):
+        self._check_poll_id(poll_id)
         with closing(self.connect()) as db, db:
             db.execute("UPDATE publication_intents SET phase='completed' WHERE poll_id=?", (poll_id,))
 
@@ -265,6 +275,7 @@ class LiveLedger:
 
     def finish(self, poll_id, now, status, error=None, *, source_rows=0, changed_rows=0, unsupported_rows=0,
                snapshot=None, snapshot_changed=False, rejection=None):
+        self._check_poll_id(poll_id)
         if rejection is not None and (not isinstance(rejection, RowRejection)
                 or rejection.provider != self.config.provider or status != "failed"
                 or error != "invalid_provider_payload"):
@@ -287,6 +298,7 @@ class LiveLedger:
 
     def rejected_row(self, poll_id):
         """Private audit lookup; does not alter the public live-status contract."""
+        self._check_poll_id(poll_id)
         with closing(self.connect()) as db:
             row = db.execute("SELECT * FROM rejected_provider_rows WHERE poll_id=?", (poll_id,)).fetchone()
         return dict(row) if row else None
@@ -300,13 +312,12 @@ class LiveLedger:
         return dict(limit=limit, window_seconds=config["window"], used=used, remaining=max(0, limit - used))
 
     def reserve(self, poll_id, now):
+        self._check_poll_id(poll_id)
         config = PROVIDERS[self.config.provider]
         limit = self.config.request_limit or config["limit"]
         cutoff = _utc(datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(seconds=config["window"]))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if type(poll_id) is not int:
-                raise ValueError("Request reservation requires an active poll")
             poll = db.execute("SELECT started_at FROM polls WHERE id=? AND status='polling'", (poll_id,)).fetchone()
             if poll is None:
                 raise ValueError("Request reservation requires an active poll")

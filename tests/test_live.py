@@ -998,3 +998,25 @@ def test_reopening_an_existing_ledger_indexes_request_counts_by_poll(tmp_path):
     assert reopened.budget(now)["used"] == 3
     with closing(reopened.connect()) as db:
         assert [row["name"] for row in db.execute("PRAGMA index_info(requests_by_poll)")] == ["poll_id"]
+
+
+@pytest.mark.parametrize("alias", [True, 1.0, "1", 0, -1, 2**63])
+def test_ledger_rejects_aliases_and_out_of_range_poll_ids(tmp_path, alias):
+    from arena_lakehouse.live import LiveLedger
+
+    ledger = LiveLedger(tmp_path / "live.db", LiveConfig("pandascore"))
+    now = "2026-10-06T12:00:00.000000Z"
+    poll = ledger.begin(now)
+    assert poll == 1
+    before = ledger.summary()
+    with pytest.raises(ValueError, match="integer poll ID"):
+        ledger.finish(alias, now, "failed", "network_error")
+    for operation, args in (
+        (ledger.reserve, (now,)), (ledger.rejected_row, ()), (ledger.acknowledge_publication, ()),
+        (ledger.prepare, ({},)), (ledger.update_selection, ({},)), (ledger.complete_publication, (now, {})),
+    ):
+        with pytest.raises(ValueError, match="integer poll ID"):
+            operation(alias, *args)
+    assert ledger.summary() == before
+    ledger.finish(poll, now, "failed", "network_error")
+    assert ledger.summary()["poll_counts"]["failed"] == 1
