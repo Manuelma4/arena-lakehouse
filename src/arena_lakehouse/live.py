@@ -143,6 +143,7 @@ class LiveLedger:
                   attempted_at TEXT NOT NULL, status_code INTEGER, error_code TEXT,
                   FOREIGN KEY(poll_id) REFERENCES polls(id));
                 CREATE INDEX IF NOT EXISTS request_window ON requests(attempted_at);
+                CREATE INDEX IF NOT EXISTS requests_by_poll ON requests(poll_id);
                 CREATE TABLE IF NOT EXISTS publication_intents(poll_id INTEGER PRIMARY KEY,
                   payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL, phase TEXT NOT NULL,
                   FOREIGN KEY(poll_id) REFERENCES polls(id));

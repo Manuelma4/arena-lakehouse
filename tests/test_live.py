@@ -973,3 +973,28 @@ def test_request_result_needs_an_integer_id_and_an_outcome(tmp_path):
         with pytest.raises(ValueError):
             ledger.request_result(request)
         ledger.request_result(request, status_code=204)
+
+
+def test_reopening_an_existing_ledger_indexes_request_counts_by_poll(tmp_path):
+    from contextlib import closing
+
+    from arena_lakehouse.live import LiveLedger
+
+    path = tmp_path / "live.db"
+    config = LiveConfig("pandascore")
+    ledger = LiveLedger(path, config)
+    now = "2026-10-06T12:00:00.000000Z"
+    first = ledger.begin(now)
+    ledger.reserve(first, now)
+    ledger.reserve(first, now)
+    ledger.reserve(ledger.begin(now), now)
+    expected = ledger.summary()
+    assert expected["requests"] == 1
+    with closing(ledger.connect()) as db, db:
+        db.execute("DROP INDEX IF EXISTS requests_by_poll")
+
+    reopened = LiveLedger(path, config)
+    assert reopened.summary() == expected
+    assert reopened.budget(now)["used"] == 3
+    with closing(reopened.connect()) as db:
+        assert [row["name"] for row in db.execute("PRAGMA index_info(requests_by_poll)")] == ["poll_id"]
