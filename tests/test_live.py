@@ -1073,3 +1073,18 @@ def test_reopen_indexes_sparse_changes_without_confusing_success_with_change(tmp
     with closing(reopened.connect()) as db:
         indexes = {row["name"]: row["partial"] for row in db.execute("PRAGMA index_list(polls)")}
         assert indexes.get("changed_polls") == 1
+
+
+@pytest.mark.parametrize("outcome", ["polling", "ready", "degraded", "", None])
+def test_finish_does_not_store_a_nonterminal_or_display_status(tmp_path, outcome):
+    from arena_lakehouse.live import LiveLedger
+
+    ledger = LiveLedger(tmp_path / "live.db", LiveConfig("football-data"))
+    now = "2026-10-06T12:00:00.000000Z"
+    poll = ledger.begin(now)
+    before = ledger.summary()
+    with pytest.raises(ValueError, match="terminal"):
+        ledger.finish(poll, now, outcome)
+    assert ledger.summary() == before
+    ledger.finish(poll, now, "failed", "network_error")
+    assert ledger.summary()["poll_counts"]["failed"] == 1

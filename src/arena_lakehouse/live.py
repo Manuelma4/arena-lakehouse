@@ -278,6 +278,10 @@ class LiveLedger:
     def finish(self, poll_id, now, status, error=None, *, source_rows=0, changed_rows=0, unsupported_rows=0,
                snapshot=None, snapshot_changed=False, rejection=None):
         self._check_poll_id(poll_id)
+        # Only stored outcomes participate in summary counts. Display states
+        # such as "ready" are derived later and would leave an unaccounted poll.
+        if status not in ("succeeded", "failed", "interrupted", "quota_limited", "awaiting_credentials"):
+            raise ValueError("Expected a terminal poll outcome")
         if rejection is not None and (not isinstance(rejection, RowRejection)
                 or rejection.provider != self.config.provider or status != "failed"
                 or error != "invalid_provider_payload"):
