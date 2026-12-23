@@ -282,6 +282,11 @@ class LiveLedger:
         # such as "ready" are derived later and would leave an unaccounted poll.
         if status not in ("succeeded", "failed", "interrupted", "quota_limited", "awaiting_credentials"):
             raise ValueError("Expected a terminal poll outcome")
+        # SQLite coerces booleans and numeric strings before LIVE_STATUS can
+        # distinguish them from row counts. Unsupported rows cannot be ingested.
+        if (any(type(n) is not int or n < 0 for n in (source_rows, changed_rows, unsupported_rows))
+                or changed_rows + unsupported_rows > source_rows):
+            raise ValueError("Invalid poll row counts")
         if rejection is not None and (not isinstance(rejection, RowRejection)
                 or rejection.provider != self.config.provider or status != "failed"
                 or error != "invalid_provider_payload"):

@@ -1088,3 +1088,22 @@ def test_finish_does_not_store_a_nonterminal_or_display_status(tmp_path, outcome
     assert ledger.summary() == before
     ledger.finish(poll, now, "failed", "network_error")
     assert ledger.summary()["poll_counts"]["failed"] == 1
+
+
+@pytest.mark.parametrize("source, changed, unsupported", [
+    (2, 1, 2), (2, -1, 1), (2, 0, -1), (True, 1, 0), (2, 0.5, 0), (2, 0, "1"),
+])
+def test_finish_rejects_impossible_row_counts_before_closing_poll(tmp_path, source, changed, unsupported):
+    from arena_lakehouse.live import LiveLedger
+
+    ledger = LiveLedger(tmp_path / "live.db", LiveConfig("football-data"))
+    now = "2026-10-06T12:00:00.000000Z"
+    poll = ledger.begin(now)
+    before = ledger.summary()
+    with pytest.raises(ValueError, match="row counts"):
+        ledger.finish(poll, now, "failed", "ingest_failed", source_rows=source,
+                      changed_rows=changed, unsupported_rows=unsupported)
+    assert ledger.summary() == before
+    ledger.finish(poll, now, "succeeded", source_rows=2, changed_rows=1, unsupported_rows=1)
+    last = ledger.summary()["last"]
+    assert (last["source_rows"], last["changed_rows"], last["unsupported_rows"]) == (2, 1, 1)
