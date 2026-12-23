@@ -1048,3 +1048,28 @@ def test_status_index_preserves_last_success_and_change_across_reopen(tmp_path):
     assert reopened.summary() == expected
     with closing(reopened.connect()) as db:
         assert [row["name"] for row in db.execute("PRAGMA index_info(polls_by_status)")] == ["status"]
+
+
+def test_reopen_indexes_sparse_changes_without_confusing_success_with_change(tmp_path):
+    from contextlib import closing
+
+    from arena_lakehouse.live import LiveLedger
+
+    path = tmp_path / "live.db"
+    config = LiveConfig("pandascore")
+    ledger = LiveLedger(path, config)
+    first = "2026-10-06T12:00:00.000000Z"
+    ledger.finish(ledger.begin(first), first, "succeeded", snapshot_changed=True)
+    for minute in range(1, 10):
+        now = f"2026-10-06T12:{minute:02d}:00.000000Z"
+        ledger.finish(ledger.begin(now), now, "succeeded")
+    with closing(ledger.connect()) as db, db:
+        db.execute("DROP INDEX IF EXISTS changed_polls")
+
+    reopened = LiveLedger(path, config)
+    summary = reopened.summary()
+    assert summary["success"]["finished_at"] == now
+    assert summary["last_change_at"] == first
+    with closing(reopened.connect()) as db:
+        indexes = {row["name"]: row["partial"] for row in db.execute("PRAGMA index_list(polls)")}
+        assert indexes.get("changed_polls") == 1
