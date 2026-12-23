@@ -1020,3 +1020,26 @@ def test_ledger_rejects_aliases_and_out_of_range_poll_ids(tmp_path, alias):
     assert ledger.summary() == before
     ledger.finish(poll, now, "failed", "network_error")
     assert ledger.summary()["poll_counts"]["failed"] == 1
+
+
+def test_status_index_preserves_last_success_and_change_across_reopen(tmp_path):
+    from contextlib import closing
+
+    from arena_lakehouse.live import LiveLedger
+
+    path = tmp_path / "live.db"
+    config = LiveConfig("pandascore")
+    ledger = LiveLedger(path, config)
+    for minute, state in enumerate(("succeeded", "succeeded", "failed")):
+        now = f"2026-10-06T12:0{minute}:00.000000Z"
+        ledger.finish(ledger.begin(now), now, state, snapshot_changed=minute == 0)
+    expected = ledger.summary()
+    assert expected["last"]["id"] == 3 and expected["success"]["id"] == 2
+    assert expected["last_change_at"] == "2026-10-06T12:00:00.000000Z"
+    with closing(ledger.connect()) as db, db:
+        db.execute("DROP INDEX IF EXISTS polls_by_status")
+
+    reopened = LiveLedger(path, config)
+    assert reopened.summary() == expected
+    with closing(reopened.connect()) as db:
+        assert [row["name"] for row in db.execute("PRAGMA index_info(polls_by_status)")] == ["status"]

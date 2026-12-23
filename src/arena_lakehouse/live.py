@@ -144,6 +144,7 @@ class LiveLedger:
                   FOREIGN KEY(poll_id) REFERENCES polls(id));
                 CREATE INDEX IF NOT EXISTS request_window ON requests(attempted_at);
                 CREATE INDEX IF NOT EXISTS requests_by_poll ON requests(poll_id);
+                CREATE INDEX IF NOT EXISTS polls_by_status ON polls(status);
                 CREATE TABLE IF NOT EXISTS publication_intents(poll_id INTEGER PRIMARY KEY,
                   payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL, phase TEXT NOT NULL,
                   FOREIGN KEY(poll_id) REFERENCES polls(id));
