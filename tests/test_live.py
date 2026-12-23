@@ -967,11 +967,16 @@ def test_request_result_needs_an_integer_id_and_an_outcome(tmp_path):
         ledger = LiveWorker(tmp_path, LiveConfig("football-data"), client=client, clock=Clock()).ledger
         now = "2026-10-06T12:00:00.000000Z"
         request = ledger.reserve(ledger.begin(now), now)
-        for alias in (True, str(request), float(request)):
+        for alias in (True, str(request), float(request), 0, -1, 2**63, -(2**63) - 1):
             with pytest.raises(ValueError):
                 ledger.request_result(alias, status_code=200)
-        with pytest.raises(ValueError):
-            ledger.request_result(request)
+        for code in (None, True, 200.0, "200", 99, 1000, 2**63):
+            with pytest.raises(ValueError):
+                ledger.request_result(request, status_code=code)
+        for error in (False, 1, "", "   "):
+            with pytest.raises(ValueError):
+                ledger.request_result(request, status_code=429, error=error)
+        # Invalid attempts must leave the reservation available for its real outcome.
         ledger.request_result(request, status_code=204)
 
 

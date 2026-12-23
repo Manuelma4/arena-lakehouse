@@ -331,8 +331,15 @@ class LiveLedger:
             return db.execute("INSERT INTO requests(poll_id,attempted_at) VALUES (?,?)", (poll_id, now)).lastrowid
 
     def request_result(self, request_id, status_code=None, error=None):
-        if type(request_id) is not int or (status_code is None and error is None):
-            raise ValueError("A request result requires an integer ID and an outcome")
+        if type(request_id) is not int or not 1 <= request_id <= 2**63 - 1:
+            raise ValueError("Expected a positive integer request ID")
+        # SQLite would coerce numeric strings and booleans and seal the reservation.
+        if status_code is not None and (type(status_code) is not int or not 100 <= status_code <= 999):
+            raise ValueError("Expected a three-digit response code")
+        if error is not None and (not isinstance(error, str) or not error.strip()):
+            raise ValueError("Expected a non-empty error code")
+        if status_code is None and error is None:
+            raise ValueError("A request result requires an outcome")
         with closing(self.connect()) as db, db:
             # Check ownership and completion in the same write as the result.
             changed = db.execute(
