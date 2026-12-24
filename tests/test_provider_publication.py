@@ -576,3 +576,28 @@ def test_early_acknowledgement_cannot_discard_recoverable_work(tmp_path, monkeyp
         # Retrying the acknowledgement after success is harmless.
         worker.ledger.acknowledge_publication(row["poll_id"])
         assert worker.ledger.prepared() is None
+
+
+def test_completion_cannot_replace_prepared_metrics_or_reopen_an_acknowledged_poll(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row, before = ledger.prepared(), ledger.summary()
+        intent = row["intent"]
+        metrics = intent["metrics"]
+        changed = dict(intent, metrics=dict(metrics, source_rows=metrics["source_rows"] + 1))
+        clock.advance()
+        with pytest.raises(publication.PublicationError, match="prepared"):
+            ledger.complete_publication(row["poll_id"], publication.stamp(clock()), changed)
+        assert ledger.summary() == before and ledger.prepared() == row
+        assert worker.poll_once()["status"] == "empty"
+        assert requests == ["past", "upcoming", "running"]
+        completed = ledger.summary()
+        with pytest.raises(publication.PublicationError, match="prepared"):
+            ledger.complete_publication(row["poll_id"], publication.stamp(clock()), intent)
+        assert ledger.summary() == completed and ledger.prepared() is None

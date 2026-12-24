@@ -257,8 +257,15 @@ class LiveLedger:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self._check_clock(db, now)
-            previous = db.execute("SELECT status,finished_at FROM polls WHERE id=?", (poll_id,)).fetchone()
-            if previous and previous["status"] == "succeeded":
+            body = canonical(intent)
+            previous = db.execute(
+                "SELECT p.status,p.finished_at FROM polls p JOIN publication_intents i ON p.id=i.poll_id "
+                "WHERE p.id=? AND i.phase='prepared' AND i.payload=? AND i.payload_sha256=?",
+                (poll_id, body.decode(), sha256(body)),
+            ).fetchone()
+            if previous is None or intent["selection"] is None:
+                raise PublicationError("Completion requires the selected intent of the prepared poll")
+            if previous["status"] == "succeeded":
                 now = previous["finished_at"]
             # The selector is already visible. Keep its intent for recovery
             # if the clock moved backwards between selection and completion.
