@@ -272,7 +272,12 @@ class LiveLedger:
     def acknowledge_publication(self, poll_id):
         self._check_poll_id(poll_id)
         with closing(self.connect()) as db, db:
-            db.execute("UPDATE publication_intents SET phase='completed' WHERE poll_id=?", (poll_id,))
+            # Keep interrupted work recoverable until the poll result is durable.
+            changed = db.execute("UPDATE publication_intents SET phase='completed' WHERE poll_id=? "
+                                 "AND EXISTS (SELECT 1 FROM polls WHERE id=poll_id AND status='succeeded')",
+                                 (poll_id,)).rowcount
+            if changed != 1:
+                raise PublicationError("Acknowledgement requires a successful poll with a publication intent")
 
     def recovery_failure(self, now, code, *, preserve_success=False):
         with closing(self.connect()) as db, db:

@@ -556,3 +556,23 @@ def test_selection_retry_must_keep_the_prepared_candidate(tmp_path, monkeypatch)
         assert worker.poll_once()["status"] == "empty"
         assert selection(worker, clock) == publication.make_selection(candidate, selected_at=clock())
         assert requests == ["past", "upcoming", "running"]
+
+
+def test_early_acknowledgement_cannot_discard_recoverable_work(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker.ledger, "prepare", crash_after(worker.ledger.prepare))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row = worker.ledger.prepared()
+        with pytest.raises(publication.PublicationError, match="successful poll"):
+            worker.ledger.acknowledge_publication(row["poll_id"])
+        assert worker.ledger.prepared() == row
+        clock.advance()
+        assert worker.poll_once()["status"] == "empty"
+        assert requests == ["past", "upcoming", "running"]
+        # Retrying the acknowledgement after success is harmless.
+        worker.ledger.acknowledge_publication(row["poll_id"])
+        assert worker.ledger.prepared() is None
