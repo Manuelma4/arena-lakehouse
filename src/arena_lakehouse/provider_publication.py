@@ -545,6 +545,8 @@ def validate_intent(root, value, *, now, started_at):
     if covered != set(matches):
         raise PublicationError("Recovery cursors omit selected canonical identities")
     metric = value["metrics"]
+    if candidate["canonical"] is None and (metric["snapshot_changed"] or metric["changed_rows"]):
+        raise PublicationError("Recovery reports canonical changes without a snapshot")
     returned = sum(len(source["payload"] if candidate["provider"] == "pandascore" else source["payload"]["matches"])
                    for source in sources)
     if metric["source_rows"] != returned or metric["changed_rows"] + metric["unsupported_rows"] > returned:

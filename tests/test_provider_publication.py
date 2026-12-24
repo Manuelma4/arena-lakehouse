@@ -496,3 +496,40 @@ def test_recovery_keeps_prior_success_until_confirmation(tmp_path, monkeypatch, 
         assert recovered["last_success_at"] == pending["selected_at"]
         assert selection(worker, clock) == pending and worker.ledger.prepared() is None
         assert requests == ["past", "upcoming", "running"] * 2
+
+
+def test_calendar_only_recovery_cannot_claim_a_snapshot_change(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker.ledger, "prepare", crash_after(worker.ledger.prepare))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row = worker.ledger.prepared()
+        intent = row["intent"]
+        assert intent["candidate"]["canonical"] is None
+        altered = dict(intent, metrics=dict(intent["metrics"], snapshot_changed=True))
+        with pytest.raises(publication.PublicationError, match="prepared evidence"):
+            worker.ledger.update_selection(row["poll_id"], altered)
+        assert worker.ledger.prepared() == row
+
+        # A previously written intent can have a valid checksum but impossible metrics.
+        def restore(value):
+            body = publication.canonical(value)
+            with worker.ledger.connect() as db:
+                db.execute("UPDATE publication_intents SET payload=?,payload_sha256=? WHERE poll_id=?",
+                           (body.decode(), publication.sha256(body), row["poll_id"]))
+
+        restore(altered)
+        clock.advance()
+        failed = worker.poll_once()
+        assert failed["last_error_code"] == "publication_failed"
+        assert not worker.cursor.exists() and selection(worker, clock) is None
+        assert worker.ledger.summary()["last_change_at"] is None
+
+        restore(intent)
+        clock.advance()
+        recovered = worker.poll_once()
+        assert recovered["status"] == "empty" and recovered["last_change_at"] is None
+        assert requests == ["past", "upcoming", "running"]

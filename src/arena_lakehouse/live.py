@@ -215,6 +215,17 @@ class LiveLedger:
         if len(body) > MAX_INTENT_BYTES:
             raise PublicationError("Recovery intent byte bound exceeded")
         with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT payload,payload_sha256 FROM publication_intents "
+                             "WHERE poll_id=? AND phase='prepared'", (poll_id,)).fetchone()
+            if row is None:
+                raise PublicationError("Missing prepared recovery intent")
+            stored = row["payload"].encode()
+            if len(stored) > MAX_INTENT_BYTES or sha256(stored) != row["payload_sha256"]:
+                raise PublicationError("Recovery intent checksum mismatch")
+            # A retry may replace the selection timestamp, never the collected evidence.
+            if canonical(dict(parse_json(stored), selection=value["selection"])) != body:
+                raise PublicationError("Selection update would change prepared evidence")
             changed = db.execute("UPDATE publication_intents SET payload=?,payload_sha256=? "
                                  "WHERE poll_id=? AND phase='prepared'",
                                  (body.decode(), sha256(body), poll_id)).rowcount
