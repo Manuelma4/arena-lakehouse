@@ -1107,3 +1107,29 @@ def test_finish_rejects_impossible_row_counts_before_closing_poll(tmp_path, sour
     ledger.finish(poll, now, "succeeded", source_rows=2, changed_rows=1, unsupported_rows=1)
     last = ledger.summary()["last"]
     assert (last["source_rows"], last["changed_rows"], last["unsupported_rows"]) == (2, 1, 1)
+
+
+def test_reopen_indexes_pending_publications_without_hiding_duplicate_intents(tmp_path):
+    from contextlib import closing
+
+    from arena_lakehouse.live import LiveLedger, PublicationError
+
+    path = tmp_path / "live.db"
+    config = LiveConfig("pandascore")
+    ledger = LiveLedger(path, config)
+    with closing(ledger.connect()) as db, db:
+        db.execute("DROP INDEX IF EXISTS pending_publications")
+        db.executemany("INSERT INTO polls(started_at, status) VALUES (?, 'succeeded')",
+                       [("2026-10-06T12:00:00.000000Z",)] * 3)
+        db.execute("INSERT INTO publication_intents SELECT id, '{}', '', 'completed' FROM polls")
+
+    reopened = LiveLedger(path, config)
+    assert reopened.prepared() is None
+    with closing(reopened.connect()) as db, db:
+        db.execute("UPDATE publication_intents SET phase='prepared' WHERE poll_id IN (1, 3)")
+    with pytest.raises(PublicationError, match="Multiple outstanding"):
+        reopened.prepared()
+    with closing(reopened.connect()) as db:
+        indexes = {row["name"]: row["partial"] for row in db.execute("PRAGMA index_list(publication_intents)")}
+        assert indexes.get("pending_publications") == 1
+        assert [row["name"] for row in db.execute("PRAGMA index_info(pending_publications)")] == ["phase"]

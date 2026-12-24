@@ -149,6 +149,8 @@ class LiveLedger:
                 CREATE TABLE IF NOT EXISTS publication_intents(poll_id INTEGER PRIMARY KEY,
                   payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL, phase TEXT NOT NULL,
                   FOREIGN KEY(poll_id) REFERENCES polls(id));
+                CREATE INDEX IF NOT EXISTS pending_publications ON publication_intents(phase)
+                  WHERE phase='prepared';
                 CREATE TABLE IF NOT EXISTS rejected_provider_rows(poll_id INTEGER PRIMARY KEY,
                   recorded_at TEXT NOT NULL, provider TEXT NOT NULL, endpoint TEXT NOT NULL,
                   archive_path TEXT NOT NULL, archive_sha256 TEXT NOT NULL,
