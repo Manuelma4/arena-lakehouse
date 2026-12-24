@@ -533,3 +533,26 @@ def test_calendar_only_recovery_cannot_claim_a_snapshot_change(tmp_path, monkeyp
         recovered = worker.poll_once()
         assert recovered["status"] == "empty" and recovered["last_change_at"] is None
         assert requests == ["past", "upcoming", "running"]
+
+
+def test_selection_retry_must_keep_the_prepared_candidate(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker.ledger, "update_selection", crash_after(worker.ledger.update_selection))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row = worker.ledger.prepared()
+        intent = row["intent"]
+        candidate = intent["candidate"]
+        clock.advance()
+        other = publication.make_selection(dict(candidate, poll_id=row["poll_id"] + 1), selected_at=clock())
+        stale = dict(intent["selection"], selected_at=publication.stamp(clock()))
+        for invalid in (other, None, stale):
+            with pytest.raises(publication.PublicationError, match="selection"):
+                worker.ledger.update_selection(row["poll_id"], dict(intent, selection=invalid))
+            assert worker.ledger.prepared() == row
+        assert worker.poll_once()["status"] == "empty"
+        assert selection(worker, clock) == publication.make_selection(candidate, selected_at=clock())
+        assert requests == ["past", "upcoming", "running"]

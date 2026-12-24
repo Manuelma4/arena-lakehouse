@@ -31,7 +31,7 @@ from .snapshot import export_snapshot
 from .provider_publication import (
     MAX_INTENT_BYTES, PublicationError, archive_references, atomic_json,
     canonical, checked, commit_selection, current_publication, describe_calendar,
-    describe_canonical, parse_json, read_bytes, safe, sha256, validate_intent, Intent,
+    describe_canonical, make_selection, parse_json, read_bytes, safe, sha256, validate_intent, Intent,
 )
 
 STATUS_VERSION = "arena-live-status-1.0"
@@ -226,6 +226,10 @@ class LiveLedger:
             # A retry may replace the selection timestamp, never the collected evidence.
             if canonical(dict(parse_json(stored), selection=value["selection"])) != body:
                 raise PublicationError("Selection update would change prepared evidence")
+            candidate, selection = value["candidate"], value["selection"]
+            if (candidate["poll_id"] != poll_id or selection is None
+                    or selection != make_selection(candidate, selected_at=selection["selected_at"])):
+                raise PublicationError("Invalid selection for prepared poll")
             changed = db.execute("UPDATE publication_intents SET payload=?,payload_sha256=? "
                                  "WHERE poll_id=? AND phase='prepared'",
                                  (body.decode(), sha256(body), poll_id)).rowcount
