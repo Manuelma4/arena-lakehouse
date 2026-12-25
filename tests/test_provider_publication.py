@@ -679,3 +679,31 @@ def test_completion_retry_skips_identical_writes_but_restores_changed_metrics(tm
         assert worker.poll_once()["status"] == "empty"
         assert ledger.summary() == completed and ledger.prepared() is None
         assert requests == ["past", "upcoming", "running"]
+
+
+def test_prepare_rejects_foreign_or_preselected_evidence(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        intent = ledger.prepared()["intent"]
+        assert worker.poll_once()["status"] == "empty"
+        now = publication.stamp(clock())
+        second = ledger.begin(now)
+        fresh = live.LiveLedger(tmp_path / "fresh.db", worker.config)
+        first = fresh.begin(now)
+        foreign = live.LiveLedger(tmp_path / "football.db", LiveConfig("football-data"))
+        other = foreign.begin(now)
+        unselected = dict(intent, selection=None)
+        for target, poll, payload in ((ledger, second, intent), (ledger, second, unselected),
+                                      (fresh, first, intent), (foreign, other, unselected)):
+            with pytest.raises(publication.PublicationError):
+                target.prepare(poll, payload)
+            assert target.prepared() is None
+        fresh.prepare(first, unselected)
+        assert fresh.prepared()["intent"] == unselected
+        assert requests == ["past", "upcoming", "running"]

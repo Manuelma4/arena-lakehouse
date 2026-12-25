@@ -202,7 +202,13 @@ class LiveLedger:
 
     def prepare(self, poll_id, value):
         self._check_poll_id(poll_id)
-        body = canonical(checked(Intent, value))
+        intent = checked(Intent, value)
+        candidate = intent["candidate"]
+        if (intent["selection"] is not None or candidate["poll_id"] != poll_id
+                or candidate["provider"] != self.config.provider
+                or candidate["source_scope"] != self.config.source_scope):
+            raise PublicationError("Preparation requires an unselected candidate for this poll and source")
+        body = canonical(intent)
         if len(body) > MAX_INTENT_BYTES:
             raise PublicationError("Recovery intent byte bound exceeded")
         with closing(self.connect()) as db, db:
