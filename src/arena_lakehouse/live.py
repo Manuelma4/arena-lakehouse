@@ -206,8 +206,12 @@ class LiveLedger:
         if len(body) > MAX_INTENT_BYTES:
             raise PublicationError("Recovery intent byte bound exceeded")
         with closing(self.connect()) as db, db:
-            db.execute("INSERT INTO publication_intents VALUES (?,?,?,'prepared')",
-                       (poll_id, body.decode(), sha256(body)))
+            changed = db.execute(
+                "INSERT INTO publication_intents SELECT id,?,?,'prepared' FROM polls "
+                "WHERE id=? AND status='polling'", (body.decode(), sha256(body), poll_id),
+            ).rowcount
+            if changed != 1:
+                raise PublicationError("Preparation requires an active poll")
 
     def update_selection(self, poll_id, value):
         self._check_poll_id(poll_id)
@@ -323,6 +327,11 @@ class LiveLedger:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self._check_clock(db, now)
+            # Only complete_publication verifies the selected candidate and its metrics.
+            if status == "succeeded" and db.execute(
+                "SELECT 1 FROM publication_intents WHERE poll_id=? AND phase='prepared'", (poll_id,),
+            ).fetchone():
+                raise PublicationError("Use publication completion for a prepared poll")
             changed = db.execute("UPDATE polls SET finished_at=?,status=?,error_code=?,source_rows=?,changed_rows=?,"
                        "unsupported_rows=?,snapshot=?,snapshot_changed=? WHERE id=? AND status='polling'",
                        (now, status, error, source_rows, changed_rows, unsupported_rows, snapshot,

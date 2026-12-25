@@ -601,3 +601,33 @@ def test_completion_cannot_replace_prepared_metrics_or_reopen_an_acknowledged_po
         with pytest.raises(publication.PublicationError, match="prepared"):
             ledger.complete_publication(row["poll_id"], publication.stamp(clock()), intent)
         assert ledger.summary() == completed and ledger.prepared() is None
+
+
+def test_generic_success_cannot_bypass_prepared_publication(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "prepare", crash_after(ledger.prepare))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row = ledger.prepared()
+        assert row["intent"]["selection"] is None
+        clock.advance()
+        with pytest.raises(publication.PublicationError, match="prepared"):
+            ledger.finish(row["poll_id"], publication.stamp(clock()), "succeeded")
+        with pytest.raises(publication.PublicationError, match="successful poll"):
+            ledger.acknowledge_publication(row["poll_id"])
+        assert ledger.prepared() == row
+        assert worker.poll_once()["status"] == "empty"
+        assert requests == ["past", "upcoming", "running"]
+
+        # Reversing the calls must not attach new work to a finished poll.
+        other = live.LiveLedger(tmp_path / "other.db", worker.config)
+        stamp = publication.stamp(clock())
+        poll_id = other.begin(stamp)
+        other.finish(poll_id, stamp, "succeeded")
+        with pytest.raises(publication.PublicationError, match="active poll"):
+            other.prepare(poll_id, row["intent"])
+        assert other.prepared() is None
