@@ -707,3 +707,36 @@ def test_prepare_rejects_foreign_or_preselected_evidence(tmp_path, monkeypatch):
         fresh.prepare(first, unselected)
         assert fresh.prepared()["intent"] == unselected
         assert requests == ["past", "upcoming", "running"]
+
+
+def test_canonical_retry_repairs_metrics_but_never_invents_a_finish_time(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([RESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row, completed = ledger.prepared(), ledger.summary()
+        assert completed["success"]["snapshot"] and completed["success"]["snapshot_changed"] == 1
+        clock.advance()
+        now = publication.stamp(clock())
+        with ledger.connect() as db:
+            db.execute("UPDATE polls SET snapshot=NULL, snapshot_changed=0 WHERE id=?", (row["poll_id"],))
+        ledger.complete_publication(row["poll_id"], now, row["intent"])
+        assert ledger.summary() == completed
+        with ledger.connect() as db:
+            db.execute("UPDATE polls SET finished_at=NULL WHERE id=?", (row["poll_id"],))
+        with pytest.raises(publication.PublicationError, match="finish time"):
+            ledger.complete_publication(row["poll_id"], now, row["intent"])
+        with pytest.raises(publication.PublicationError, match="successful poll"):
+            ledger.acknowledge_publication(row["poll_id"])
+        assert ledger.prepared() == row
+        assert ledger.summary()["success"]["finished_at"] is None
+        with ledger.connect() as db:
+            db.execute("UPDATE polls SET finished_at=? WHERE id=?",
+                       (completed["success"]["finished_at"], row["poll_id"]))
+        assert worker.poll_once()["status"] == "ready"
+        assert ledger.summary() == completed and ledger.prepared() is None
+        assert requests == ["past", "upcoming", "running"]

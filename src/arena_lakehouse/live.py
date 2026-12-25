@@ -282,6 +282,8 @@ class LiveLedger:
             if previous is None or intent["selection"] is None:
                 raise PublicationError("Completion requires the selected intent of the prepared poll")
             if previous["status"] == "succeeded":
+                if previous["finished_at"] is None:
+                    raise PublicationError("Completed poll is missing its original finish time")
                 now = previous["finished_at"]
             # The selector is already visible. Keep its intent for recovery
             # if the clock moved backwards between selection and completion.
@@ -305,7 +307,8 @@ class LiveLedger:
         with closing(self.connect()) as db, db:
             # Keep interrupted work recoverable until the poll result is durable.
             changed = db.execute("UPDATE publication_intents SET phase='completed' WHERE poll_id=? "
-                                 "AND EXISTS (SELECT 1 FROM polls WHERE id=poll_id AND status='succeeded')",
+                                 "AND EXISTS (SELECT 1 FROM polls WHERE id=poll_id "
+                                 "AND status='succeeded' AND finished_at IS NOT NULL)",
                                  (poll_id,)).rowcount
             if changed != 1:
                 raise PublicationError("Acknowledgement requires a successful poll with a publication intent")
