@@ -392,7 +392,12 @@ class LiveLedger:
         cutoff = _utc(datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(seconds=config["window"]))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            poll = db.execute("SELECT started_at FROM polls WHERE id=? AND status='polling'", (poll_id,)).fetchone()
+            # Preparation freezes the collected evidence before the status changes.
+            poll = db.execute(
+                "SELECT started_at FROM polls WHERE id=? AND status='polling' "
+                "AND NOT EXISTS (SELECT 1 FROM publication_intents WHERE poll_id=polls.id)",
+                (poll_id,),
+            ).fetchone()
             if poll is None:
                 raise ValueError("Request reservation requires an active poll")
             last = db.execute("SELECT MAX(attempted_at) FROM requests").fetchone()[0]

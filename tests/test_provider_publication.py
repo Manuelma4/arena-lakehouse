@@ -740,3 +740,26 @@ def test_canonical_retry_repairs_metrics_but_never_invents_a_finish_time(tmp_pat
         assert worker.poll_once()["status"] == "ready"
         assert ledger.summary() == completed and ledger.prepared() is None
         assert requests == ["past", "upcoming", "running"]
+
+
+def test_prepared_poll_cannot_reserve_more_provider_requests(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "prepare", crash_after(ledger.prepare))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row = ledger.prepared()
+        now = publication.stamp(clock())
+        budget = ledger.budget(now)
+        assert budget["used"] == 3 and budget["remaining"] > 0
+        with pytest.raises(ValueError, match="active poll"):
+            ledger.reserve(row["poll_id"], now)
+        assert ledger.budget(now) == budget and ledger.prepared() == row
+        clock.advance()
+        assert worker.poll_once()["last_poll"]["requests"] == 3
+        assert requests == ["past", "upcoming", "running"]
+        now = publication.stamp(clock())
+        assert ledger.reserve(ledger.begin(now), now) > 0
