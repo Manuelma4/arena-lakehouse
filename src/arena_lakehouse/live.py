@@ -343,6 +343,8 @@ class LiveLedger:
         if (any(type(n) is not int or n < 0 for n in (source_rows, changed_rows, unsupported_rows))
                 or changed_rows + unsupported_rows > source_rows):
             raise ValueError("Invalid poll row counts")
+        if type(snapshot_changed) is not bool:
+            raise ValueError("Expected a boolean snapshot change flag")
         if rejection is not None and (not isinstance(rejection, RowRejection)
                 or rejection.provider != self.config.provider or status != "failed"
                 or error != "invalid_provider_payload"):

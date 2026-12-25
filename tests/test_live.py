@@ -1133,3 +1133,18 @@ def test_reopen_indexes_pending_publications_without_hiding_duplicate_intents(tm
         indexes = {row["name"]: row["partial"] for row in db.execute("PRAGMA index_list(publication_intents)")}
         assert indexes.get("pending_publications") == 1
         assert [row["name"] for row in db.execute("PRAGMA index_info(pending_publications)")] == ["phase"]
+
+
+def test_snapshot_change_flag_must_be_boolean_before_recording_success(tmp_path):
+    from arena_lakehouse.live import LiveLedger
+
+    ledger = LiveLedger(tmp_path / "live.db", LiveConfig("football-data"))
+    now = "2026-10-06T12:00:00.000000Z"
+    poll = ledger.begin(now)
+    before = ledger.summary()
+    for flag in ("1", 1, 0, 0.5, 2, None):
+        with pytest.raises(ValueError, match="snapshot change"):
+            ledger.finish(poll, now, "succeeded", snapshot_changed=flag)
+        assert ledger.summary() == before
+    ledger.finish(poll, now, "succeeded", snapshot_changed=True)
+    assert ledger.summary()["last_change_at"] == now
