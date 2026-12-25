@@ -631,3 +631,26 @@ def test_generic_success_cannot_bypass_prepared_publication(tmp_path, monkeypatc
         with pytest.raises(publication.PublicationError, match="active poll"):
             other.prepare(poll_id, row["intent"])
         assert other.prepared() is None
+
+
+def test_completed_poll_keeps_its_original_selection_until_acknowledged(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row, completed = ledger.prepared(), ledger.summary()
+        intent = row["intent"]
+        clock.advance()
+        later = publication.make_selection(intent["candidate"], selected_at=clock())
+        with pytest.raises(publication.PublicationError, match="completed"):
+            ledger.update_selection(row["poll_id"], dict(intent, selection=later))
+        ledger.update_selection(row["poll_id"], intent)
+        assert ledger.prepared() == row
+        assert worker.poll_once()["status"] == "empty"
+        assert ledger.summary() == completed
+        assert selection(worker, clock) == intent["selection"]
+        assert requests == ["past", "upcoming", "running"]

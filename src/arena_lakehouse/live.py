@@ -220,8 +220,9 @@ class LiveLedger:
             raise PublicationError("Recovery intent byte bound exceeded")
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT payload,payload_sha256 FROM publication_intents "
-                             "WHERE poll_id=? AND phase='prepared'", (poll_id,)).fetchone()
+            row = db.execute("SELECT i.payload,i.payload_sha256,p.status FROM publication_intents i "
+                             "JOIN polls p ON p.id=i.poll_id WHERE i.poll_id=? AND i.phase='prepared'",
+                             (poll_id,)).fetchone()
             if row is None:
                 raise PublicationError("Missing prepared recovery intent")
             stored = row["payload"].encode()
@@ -234,6 +235,11 @@ class LiveLedger:
             if (candidate["poll_id"] != poll_id or selection is None
                     or selection != make_selection(candidate, selected_at=selection["selected_at"])):
                 raise PublicationError("Invalid selection for prepared poll")
+            # After completion the visible selector and finish time must stay in sync.
+            if row["status"] == "succeeded":
+                if body != stored:
+                    raise PublicationError("Cannot change the selection of a completed poll")
+                return
             changed = db.execute("UPDATE publication_intents SET payload=?,payload_sha256=? "
                                  "WHERE poll_id=? AND phase='prepared'",
                                  (body.decode(), sha256(body), poll_id)).rowcount
