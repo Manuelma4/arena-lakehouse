@@ -654,3 +654,28 @@ def test_completed_poll_keeps_its_original_selection_until_acknowledged(tmp_path
         assert ledger.summary() == completed
         assert selection(worker, clock) == intent["selection"]
         assert requests == ["past", "upcoming", "running"]
+
+
+def test_completion_retry_skips_identical_writes_but_restores_changed_metrics(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row, completed = ledger.prepared(), ledger.summary()
+        with ledger.connect() as db:
+            db.execute("CREATE TABLE writes (poll_id INTEGER)")
+            db.execute("CREATE TRIGGER count_writes AFTER UPDATE ON polls BEGIN "
+                       "INSERT INTO writes VALUES (NEW.id); END")
+        clock.advance()
+        ledger.complete_publication(row["poll_id"], publication.stamp(clock()), row["intent"])
+        assert ledger.summary() == completed and ledger.prepared() == row
+        with ledger.connect() as db:
+            assert db.execute("SELECT COUNT(*) FROM writes").fetchone()[0] == 0
+            db.execute("UPDATE polls SET source_rows=source_rows+1 WHERE id=?", (row["poll_id"],))
+        assert worker.poll_once()["status"] == "empty"
+        assert ledger.summary() == completed and ledger.prepared() is None
+        assert requests == ["past", "upcoming", "running"]

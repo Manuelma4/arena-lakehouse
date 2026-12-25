@@ -281,10 +281,18 @@ class LiveLedger:
             # if the clock moved backwards between selection and completion.
             if now < intent["selection"]["selected_at"]:
                 raise LiveFailure("clock_regression")
+            outcome = (metrics["source_rows"], metrics["changed_rows"], metrics["unsupported_rows"],
+                       snapshot, int(metrics["snapshot_changed"]), poll_id)
+            # A restart before acknowledgement usually finds the exact outcome.
+            # Still restore any differing metrics from the verified intent.
+            if previous["status"] == "succeeded" and db.execute(
+                "SELECT 1 FROM polls WHERE error_code IS NULL AND source_rows=? AND changed_rows=? "
+                "AND unsupported_rows=? AND snapshot IS ? AND snapshot_changed=? AND id=?", outcome,
+            ).fetchone():
+                return
             db.execute("UPDATE polls SET finished_at=?,status='succeeded',error_code=NULL,source_rows=?,"
                        "changed_rows=?,unsupported_rows=?,snapshot=?,snapshot_changed=? WHERE id=?",
-                       (now, metrics["source_rows"], metrics["changed_rows"], metrics["unsupported_rows"],
-                        snapshot, int(metrics["snapshot_changed"]), poll_id))
+                       (now, *outcome))
 
     def acknowledge_publication(self, poll_id):
         self._check_poll_id(poll_id)
