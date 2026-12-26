@@ -817,3 +817,36 @@ def test_retry_can_detect_a_plausible_but_changed_poll_finish(tmp_path, monkeypa
         assert requests == ["past", "upcoming", "running"]
         with restarted.ledger.connect() as db:
             assert db.execute("SELECT COUNT(*) FROM pending_completions").fetchone()[0] == 0
+
+
+def test_late_request_result_cannot_change_a_prepared_poll(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([UNRESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        deferred = []
+        record = ledger.request_result
+
+        def delay_first(request_id, **result):
+            if not deferred:
+                deferred.append(request_id)
+            else:
+                record(request_id, **result)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "request_result", delay_first)
+            patch.setattr(ledger, "prepare", crash_after(ledger.prepare))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row = ledger.prepared()
+        now = publication.stamp(clock())
+        budget = ledger.budget(now)
+        with pytest.raises(ValueError, match="active poll"):
+            ledger.request_result(deferred[0], status_code=429, error="provider_rate_limited")
+        with ledger.connect() as db:
+            results = db.execute("SELECT status_code, error_code FROM requests ORDER BY id")
+            assert list(map(tuple, results)) == [(None, None), (200, None), (200, None)]
+        assert ledger.prepared() == row and ledger.budget(now) == budget
+        clock.advance()
+        assert worker.poll_once()["last_poll"]["requests"] == 3
+        assert requests == ["past", "upcoming", "running"]

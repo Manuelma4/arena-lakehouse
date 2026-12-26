@@ -444,7 +444,8 @@ class LiveLedger:
             changed = db.execute(
                 "UPDATE requests SET status_code=?,error_code=? "
                 "WHERE id=? AND status_code IS NULL AND error_code IS NULL "
-                "AND EXISTS (SELECT 1 FROM polls WHERE polls.id=requests.poll_id AND status='polling')",
+                "AND EXISTS (SELECT 1 FROM polls WHERE polls.id=requests.poll_id AND status='polling') "
+                "AND NOT EXISTS (SELECT 1 FROM publication_intents WHERE poll_id=requests.poll_id)",
                 (status_code, error, request_id),
             ).rowcount
             if changed != 1:
