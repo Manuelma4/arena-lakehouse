@@ -763,3 +763,57 @@ def test_prepared_poll_cannot_reserve_more_provider_requests(tmp_path, monkeypat
         assert requests == ["past", "upcoming", "running"]
         now = publication.stamp(clock())
         assert ledger.reserve(ledger.begin(now), now) > 0
+
+
+def test_retry_retains_completion_time_after_temporary_archive_damage(tmp_path, monkeypatch):
+    clock, requests = Clock(), []
+    with panda_client([RESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker.ledger, "complete_publication", crash_after(worker.ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        outcome = worker.ledger.summary()
+        row = worker.ledger.prepared()
+        archive = worker.root / row["intent"]["archives"][0]["path"]
+        original = archive.read_bytes()
+        archive.write_bytes(original + b" ")
+        clock.advance()
+        assert worker.poll_once()["status"] == "degraded"
+        assert worker.ledger.prepared() == row
+        archive.write_bytes(original)
+        clock.advance()
+        assert worker.poll_once()["status"] == "ready"
+        assert worker.ledger.summary() == outcome
+        assert requests == ["past", "upcoming", "running"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_retry_can_detect_a_plausible_but_changed_poll_finish(tmp_path, monkeypatch, legacy):
+    clock, requests = Clock(), []
+    with panda_client([RESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        completed = ledger.summary()
+        poll_id = ledger.prepared()["poll_id"]
+        clock.advance()
+        with ledger.connect() as db:
+            if legacy:
+                db.execute("DROP TABLE pending_completions")
+            else:
+                db.execute("UPDATE polls SET finished_at=? WHERE id=?", (publication.stamp(clock()), poll_id))
+        clock.advance()
+        if not legacy:
+            with pytest.raises(publication.PublicationError):
+                ledger.acknowledge_publication(poll_id)
+        restarted = LiveWorker(tmp_path, worker.config, client=client, clock=clock)
+        assert restarted.poll_once()["last_success_at"] == completed["success"]["finished_at"]
+        assert restarted.ledger.summary() == completed
+        assert restarted.ledger.prepared() is None
+        assert requests == ["past", "upcoming", "running"]
+        with restarted.ledger.connect() as db:
+            assert db.execute("SELECT COUNT(*) FROM pending_completions").fetchone()[0] == 0

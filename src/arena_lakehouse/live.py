@@ -151,6 +151,9 @@ class LiveLedger:
                   FOREIGN KEY(poll_id) REFERENCES polls(id));
                 CREATE INDEX IF NOT EXISTS pending_publications ON publication_intents(phase)
                   WHERE phase='prepared';
+                CREATE TABLE IF NOT EXISTS pending_completions(poll_id INTEGER PRIMARY KEY,
+                  payload_sha256 TEXT NOT NULL, finished_at TEXT NOT NULL,
+                  FOREIGN KEY(poll_id) REFERENCES publication_intents(poll_id));
                 CREATE TABLE IF NOT EXISTS rejected_provider_rows(poll_id INTEGER PRIMARY KEY,
                   recorded_at TEXT NOT NULL, provider TEXT NOT NULL, endpoint TEXT NOT NULL,
                   archive_path TEXT NOT NULL, archive_sha256 TEXT NOT NULL,
@@ -274,17 +277,32 @@ class LiveLedger:
             db.execute("BEGIN IMMEDIATE")
             self._check_clock(db, now)
             body = canonical(intent)
+            digest = sha256(body)
             previous = db.execute(
-                "SELECT p.status,p.finished_at FROM polls p JOIN publication_intents i ON p.id=i.poll_id "
+                "SELECT p.status,p.finished_at,c.finished_at AS original,c.payload_sha256 AS digest "
+                "FROM polls p JOIN publication_intents i ON p.id=i.poll_id "
+                "LEFT JOIN pending_completions c ON c.poll_id=i.poll_id "
                 "WHERE p.id=? AND i.phase='prepared' AND i.payload=? AND i.payload_sha256=?",
-                (poll_id, body.decode(), sha256(body)),
+                (poll_id, body.decode(), digest),
             ).fetchone()
             if previous is None or intent["selection"] is None:
                 raise PublicationError("Completion requires the selected intent of the prepared poll")
-            if previous["status"] == "succeeded":
-                if previous["finished_at"] is None:
-                    raise PublicationError("Completed poll is missing its original finish time")
+            succeeded = previous["status"] == "succeeded"
+            if succeeded and previous["finished_at"] is None:
+                raise PublicationError("Completed poll is missing its original finish time")
+            # A failed archive check can temporarily mark an unacknowledged
+            # success as failed. Never turn its recovery time into new data.
+            if previous["original"] is not None:
+                if previous["digest"] != digest:
+                    raise PublicationError("Completed publication payload changed")
+                if now < previous["original"]:
+                    raise LiveFailure("clock_regression")
+                now = previous["original"]
+            elif succeeded:
+                # A pending success from before the completion table existed.
                 now = previous["finished_at"]
+            else:
+                db.execute("INSERT INTO pending_completions VALUES (?,?,?)", (poll_id, digest, now))
             # The selector is already visible. Keep its intent for recovery
             # if the clock moved backwards between selection and completion.
             if now < intent["selection"]["selected_at"]:
@@ -293,7 +311,7 @@ class LiveLedger:
                        snapshot, int(metrics["snapshot_changed"]), poll_id)
             # A restart before acknowledgement usually finds the exact outcome.
             # Still restore any differing metrics from the verified intent.
-            if previous["status"] == "succeeded" and db.execute(
+            if succeeded and previous["finished_at"] == now and db.execute(
                 "SELECT 1 FROM polls WHERE error_code IS NULL AND source_rows=? AND changed_rows=? "
                 "AND unsupported_rows=? AND snapshot IS ? AND snapshot_changed=? AND id=?", outcome,
             ).fetchone():
@@ -308,10 +326,13 @@ class LiveLedger:
             # Keep interrupted work recoverable until the poll result is durable.
             changed = db.execute("UPDATE publication_intents SET phase='completed' WHERE poll_id=? "
                                  "AND EXISTS (SELECT 1 FROM polls WHERE id=poll_id "
-                                 "AND status='succeeded' AND finished_at IS NOT NULL)",
+                                 "AND status='succeeded' AND finished_at IS NOT NULL "
+                                 "AND NOT EXISTS (SELECT 1 FROM pending_completions c WHERE c.poll_id=polls.id "
+                                 "AND (c.finished_at!=polls.finished_at OR c.payload_sha256!=publication_intents.payload_sha256)))",
                                  (poll_id,)).rowcount
             if changed != 1:
                 raise PublicationError("Acknowledgement requires a successful poll with a publication intent")
+            db.execute("DELETE FROM pending_completions WHERE poll_id=?", (poll_id,))
 
     def recovery_failure(self, now, code, *, preserve_success=False):
         with closing(self.connect()) as db, db:

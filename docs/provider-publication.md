@@ -94,6 +94,14 @@ idempotent. Once an intent exists, recovery uses its original poll ID, archives,
 metrics, cursor states, and packages. It completes partially committed cursors
 without recollection or a new business revision.
 
+The first successful completion stores the finish time and intent digest in
+`pending_completions` in the same SQLite transaction. If an archive check
+temporarily fails, restoring the original bytes lets recovery use the recorded
+finish time. A later retry cannot make the data look fresher. Acknowledgement
+checks the time and digest and removes that row atomically. This protects
+against changes to the poll row alone. Older pending successes have no
+independent record and retain their existing finish time on a normal retry.
+
 The union of all scope cursor states must cover every selected canonical match
 identity. Each entry must bind the selected revision and original connector hash
 through its event ID. Empty or truncated cursor state cannot acknowledge a
