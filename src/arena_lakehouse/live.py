@@ -172,6 +172,13 @@ class LiveLedger:
             if previous and previous[0] != expected:
                 raise ValueError("Live workspace source scope changed; use a separate base workspace")
             db.execute("INSERT OR IGNORE INTO configuration VALUES ('source_scope',?)", (expected,))
+            # Older ledgers stored the finish time only on the poll. Preserve
+            # it before an archive failure can replace it with a retry time.
+            db.execute("INSERT INTO pending_completions(poll_id,payload_sha256,finished_at) "
+                       "SELECT i.poll_id,i.payload_sha256,p.finished_at FROM publication_intents i "
+                       "JOIN polls p ON p.id=i.poll_id WHERE i.phase='prepared' "
+                       "AND p.status='succeeded' AND p.finished_at IS NOT NULL "
+                       "ON CONFLICT(poll_id) DO NOTHING")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=30)

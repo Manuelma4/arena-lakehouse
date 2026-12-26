@@ -765,7 +765,8 @@ def test_prepared_poll_cannot_reserve_more_provider_requests(tmp_path, monkeypat
         assert ledger.reserve(ledger.begin(now), now) > 0
 
 
-def test_retry_retains_completion_time_after_temporary_archive_damage(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_retry_retains_completion_time_after_temporary_archive_damage(tmp_path, monkeypatch, legacy):
     clock, requests = Clock(), []
     with panda_client([RESOLVED], requests) as client:
         worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
@@ -775,18 +776,27 @@ def test_retry_retains_completion_time_after_temporary_archive_damage(tmp_path, 
                 worker.poll_once()
         outcome = worker.ledger.summary()
         row = worker.ledger.prepared()
+        if legacy:
+            with worker.ledger.connect() as db:
+                db.execute("DROP TABLE pending_completions")
+            worker = LiveWorker(tmp_path, worker.config, client=client, clock=clock)
         archive = worker.root / row["intent"]["archives"][0]["path"]
         original = archive.read_bytes()
         archive.write_bytes(original + b" ")
         clock.advance()
         assert worker.poll_once()["status"] == "degraded"
+        archive.write_bytes(original)
+        clock.value -= timedelta(seconds=30)
+        with pytest.raises(live.LiveFailure, match="clock_regression"):
+            worker.poll_once()
+        assert worker.ledger.prepared() == row
+        clock.value += timedelta(seconds=30)
         intent = row["intent"]
         later = publication.make_selection(intent["candidate"], selected_at=clock())
         with pytest.raises(publication.PublicationError, match="completed"):
             worker.ledger.update_selection(row["poll_id"], dict(intent, selection=later))
         worker.ledger.update_selection(row["poll_id"], intent)
         assert worker.ledger.prepared() == row
-        archive.write_bytes(original)
         clock.advance()
         assert worker.poll_once()["status"] == "ready"
         assert worker.ledger.summary() == outcome
