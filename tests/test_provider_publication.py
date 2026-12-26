@@ -780,6 +780,11 @@ def test_retry_retains_completion_time_after_temporary_archive_damage(tmp_path, 
         archive.write_bytes(original + b" ")
         clock.advance()
         assert worker.poll_once()["status"] == "degraded"
+        intent = row["intent"]
+        later = publication.make_selection(intent["candidate"], selected_at=clock())
+        with pytest.raises(publication.PublicationError, match="completed"):
+            worker.ledger.update_selection(row["poll_id"], dict(intent, selection=later))
+        worker.ledger.update_selection(row["poll_id"], intent)
         assert worker.ledger.prepared() == row
         archive.write_bytes(original)
         clock.advance()
