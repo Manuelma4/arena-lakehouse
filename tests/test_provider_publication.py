@@ -865,3 +865,28 @@ def test_late_request_result_cannot_change_a_prepared_poll(tmp_path, monkeypatch
         clock.advance()
         assert worker.poll_once()["last_poll"]["requests"] == 3
         assert requests == ["past", "upcoming", "running"]
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("source_rows", 99), ("changed_rows", 99), ("unsupported_rows", 99),
+    ("snapshot", None), ("snapshot_changed", 0), ("error_code", "publication_failed"),
+])
+def test_acknowledgement_keeps_a_changed_outcome_recoverable(tmp_path, monkeypatch, field, value):
+    clock, requests = Clock(), []
+    with panda_client([RESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row, completed = ledger.prepared(), ledger.summary()
+        with ledger.connect() as db:
+            db.execute(f"UPDATE polls SET {field}=? WHERE id=?", (value, row["poll_id"]))
+        with pytest.raises(publication.PublicationError):
+            ledger.acknowledge_publication(row["poll_id"])
+        assert ledger.prepared() == row
+        clock.advance()
+        assert worker.poll_once()["status"] == "ready"
+        assert ledger.summary() == completed and ledger.prepared() is None
+        assert requests == ["past", "upcoming", "running"]

@@ -278,10 +278,15 @@ class LiveLedger:
         row["intent"] = parse_json(row.pop("payload").encode())
         return row
 
-    def complete_publication(self, poll_id, now, intent):
-        self._check_poll_id(poll_id)
+    @staticmethod
+    def _publication_outcome(intent):
         metrics, candidate = intent["metrics"], intent["candidate"]
         snapshot = candidate["canonical"]["basename"] if candidate["canonical"] else None
+        return (metrics["source_rows"], metrics["changed_rows"], metrics["unsupported_rows"],
+                snapshot, int(metrics["snapshot_changed"]))
+
+    def complete_publication(self, poll_id, now, intent):
+        self._check_poll_id(poll_id)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self._check_clock(db, now)
@@ -316,8 +321,7 @@ class LiveLedger:
             # if the clock moved backwards between selection and completion.
             if now < intent["selection"]["selected_at"]:
                 raise LiveFailure("clock_regression")
-            outcome = (metrics["source_rows"], metrics["changed_rows"], metrics["unsupported_rows"],
-                       snapshot, int(metrics["snapshot_changed"]), poll_id)
+            outcome = (*self._publication_outcome(intent), poll_id)
             # A restart before acknowledgement usually finds the exact outcome.
             # Still restore any differing metrics from the verified intent.
             if succeeded and previous["finished_at"] == now and db.execute(
@@ -332,15 +336,28 @@ class LiveLedger:
     def acknowledge_publication(self, poll_id):
         self._check_poll_id(poll_id)
         with closing(self.connect()) as db, db:
-            # Keep interrupted work recoverable until the poll result is durable.
-            changed = db.execute("UPDATE publication_intents SET phase='completed' WHERE poll_id=? "
-                                 "AND EXISTS (SELECT 1 FROM polls WHERE id=poll_id "
-                                 "AND status='succeeded' AND finished_at IS NOT NULL "
-                                 "AND NOT EXISTS (SELECT 1 FROM pending_completions c WHERE c.poll_id=polls.id "
-                                 "AND (c.finished_at!=polls.finished_at OR c.payload_sha256!=publication_intents.payload_sha256)))",
-                                 (poll_id,)).rowcount
-            if changed != 1:
+            # Keep the repair intent until the stored outcome matches it.
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT i.phase,i.payload,i.payload_sha256,p.source_rows,p.changed_rows,"
+                "p.unsupported_rows,p.snapshot,p.snapshot_changed "
+                "FROM publication_intents i JOIN polls p ON p.id=i.poll_id "
+                "LEFT JOIN pending_completions c ON c.poll_id=i.poll_id "
+                "WHERE i.poll_id=? AND p.status='succeeded' AND p.error_code IS NULL "
+                "AND p.finished_at IS NOT NULL AND (i.phase='completed' OR "
+                "(i.phase='prepared' AND c.finished_at=p.finished_at AND c.payload_sha256=i.payload_sha256))",
+                (poll_id,),
+            ).fetchone()
+            if row is None:
                 raise PublicationError("Acknowledgement requires a successful poll with a publication intent")
+            if row["phase"] == "completed":
+                return
+            body = row["payload"].encode()
+            if len(body) > MAX_INTENT_BYTES or sha256(body) != row["payload_sha256"]:
+                raise PublicationError("Recovery intent checksum mismatch")
+            if row[3:] != self._publication_outcome(checked(Intent, parse_json(body))):
+                raise PublicationError("Poll outcome differs from the completed publication")
+            db.execute("UPDATE publication_intents SET phase='completed' WHERE poll_id=?", (poll_id,))
             db.execute("DELETE FROM pending_completions WHERE poll_id=?", (poll_id,))
 
     def recovery_failure(self, now, code, *, preserve_success=False):
