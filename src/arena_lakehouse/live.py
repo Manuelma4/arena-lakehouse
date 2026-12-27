@@ -650,7 +650,9 @@ class LiveWorker:
             path = self.root / cursor["basename"]
             safe(path)
             try:
-                if not path.exists() or parse_json(read_bytes(path, MAX_INTENT_BYTES)) != cursor["state"]:
+                stored = parse_json(read_bytes(path, MAX_INTENT_BYTES)) if path.exists() else None
+                # Dict equality alone treats true and 1.0 as revision 1.
+                if stored != cursor["state"] or any(type(item["revision"]) is not int for item in stored.values()):
                     commit_state(path, cursor["state"])
                 # The standalone connector preserves its public API. Ensure
                 # cursor bytes are durable before selecting the prepared pair.

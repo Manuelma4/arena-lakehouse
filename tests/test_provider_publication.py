@@ -930,3 +930,29 @@ def test_unreadable_publication_numbers_raise_a_contract_error(number):
     with pytest.raises(publication.PublicationError):
         publication.parse_json(b'{"cursor": [' + number + b']}')
     assert publication.parse_json(b'{"cursor": [1.25e2]}') == {"cursor": [125.0]}
+
+
+@pytest.mark.parametrize("revision", [True, 1.0])
+def test_restart_repairs_a_numerically_equal_cursor_revision(tmp_path, monkeypatch, revision):
+    clock, requests = Clock(), []
+    with panda_client([RESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        with monkeypatch.context() as patch:
+            ledger = worker.ledger
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        completed = ledger.summary()
+        original = json.loads(worker.cursor.read_text())
+        state = copy.deepcopy(original)
+        assert state["pandascore:201"]["revision"] == 1
+        state["pandascore:201"]["revision"] = revision
+        worker.cursor.write_text(json.dumps(state))
+        clock.advance()
+        restarted = LiveWorker(tmp_path, worker.config, client=client, clock=clock)
+        assert restarted.poll_once()["status"] == "ready"
+        restored = json.loads(restarted.cursor.read_text())
+        assert type(restored["pandascore:201"]["revision"]) is int
+        assert restored == original
+        assert restarted.ledger.summary() == completed and restarted.ledger.prepared() is None
+        assert requests == ["past", "upcoming", "running"]
