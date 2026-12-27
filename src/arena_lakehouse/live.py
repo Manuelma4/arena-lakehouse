@@ -234,7 +234,7 @@ class LiveLedger:
         body = canonical(checked(Intent, value))
         if len(body) > MAX_INTENT_BYTES:
             raise PublicationError("Recovery intent byte bound exceeded")
-        with closing(self.connect()) as db, db:
+        with closing(self._recovery_connection()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT i.payload,i.payload_sha256,p.status,c.poll_id AS completed "
                              "FROM publication_intents i JOIN polls p ON p.id=i.poll_id "
@@ -262,6 +262,19 @@ class LiveLedger:
             if changed != 1:
                 raise PublicationError("Missing prepared recovery intent")
 
+    def _recovery_connection(self):
+        # SQLite can store malformed UTF-8 as TEXT. Reject it before the
+        # default decoder raises an OperationalError containing raw data.
+        def decode(raw):
+            try:
+                return raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise PublicationError("Invalid UTF-8 in publication ledger") from None
+
+        db = self.connect()
+        db.text_factory = decode
+        return db
+
     @staticmethod
     def _checked_payload(row):
         # SQLite TEXT affinity still permits BLOBs. Require the same storage
@@ -274,7 +287,7 @@ class LiveLedger:
         return body
 
     def prepared(self):
-        with closing(self.connect()) as db:
+        with closing(self._recovery_connection()) as db:
             rows = db.execute("SELECT i.*,p.started_at FROM publication_intents i JOIN polls p "
                               "ON p.id=i.poll_id WHERE i.phase='prepared' ORDER BY i.poll_id LIMIT 2").fetchall()
         if len(rows) > 1:
@@ -343,7 +356,7 @@ class LiveLedger:
 
     def acknowledge_publication(self, poll_id):
         self._check_poll_id(poll_id)
-        with closing(self.connect()) as db, db:
+        with closing(self._recovery_connection()) as db, db:
             # Keep the repair intent until the stored outcome matches it.
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(

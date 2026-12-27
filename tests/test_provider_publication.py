@@ -893,7 +893,7 @@ def test_acknowledgement_keeps_a_changed_outcome_recoverable(tmp_path, monkeypat
         assert requests == ["past", "upcoming", "running"]
 
 
-@pytest.mark.parametrize("damage", ["payload || ' '", "CAST(payload AS BLOB)"])
+@pytest.mark.parametrize("damage", ["payload || ' '", "CAST(payload AS BLOB)", "CAST(x'80' AS TEXT)"])
 def test_changed_payload_blocks_acknowledgement_until_restored(tmp_path, monkeypatch, damage):
     requests = []
     with panda_client([RESOLVED], requests) as client:
