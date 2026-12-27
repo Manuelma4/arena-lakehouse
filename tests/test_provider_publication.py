@@ -890,3 +890,31 @@ def test_acknowledgement_keeps_a_changed_outcome_recoverable(tmp_path, monkeypat
         assert worker.poll_once()["status"] == "ready"
         assert ledger.summary() == completed and ledger.prepared() is None
         assert requests == ["past", "upcoming", "running"]
+
+
+@pytest.mark.parametrize("damage", ["payload || ' '", "CAST(payload AS BLOB)"])
+def test_changed_payload_blocks_acknowledgement_until_restored(tmp_path, monkeypatch, damage):
+    requests = []
+    with panda_client([RESOLVED], requests) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=Clock())
+        ledger = worker.ledger
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "complete_publication", crash_after(ledger.complete_publication))
+            with pytest.raises(KeyboardInterrupt):
+                worker.poll_once()
+        row = ledger.prepared()
+        with ledger.connect() as db:
+            original = db.execute("SELECT payload FROM publication_intents").fetchone()[0]
+            db.execute(f"UPDATE publication_intents SET payload={damage}")
+        with pytest.raises(publication.PublicationError):
+            ledger.acknowledge_publication(row["poll_id"])
+        with pytest.raises(publication.PublicationError):
+            ledger.prepared()
+        with pytest.raises(publication.PublicationError):
+            ledger.update_selection(row["poll_id"], row["intent"])
+        with ledger.connect() as db:
+            db.execute("UPDATE publication_intents SET payload=?", (original,))
+        assert ledger.prepared() == row
+        ledger.acknowledge_publication(row["poll_id"])
+        assert ledger.prepared() is None
+        assert requests == ["past", "upcoming", "running"]

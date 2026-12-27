@@ -243,9 +243,7 @@ class LiveLedger:
                              (poll_id,)).fetchone()
             if row is None:
                 raise PublicationError("Missing prepared recovery intent")
-            stored = row["payload"].encode()
-            if len(stored) > MAX_INTENT_BYTES or sha256(stored) != row["payload_sha256"]:
-                raise PublicationError("Recovery intent checksum mismatch")
+            stored = self._checked_payload(row)
             # A retry may replace the selection timestamp, never the collected evidence.
             if canonical(dict(parse_json(stored), selection=value["selection"])) != body:
                 raise PublicationError("Selection update would change prepared evidence")
@@ -264,6 +262,17 @@ class LiveLedger:
             if changed != 1:
                 raise PublicationError("Missing prepared recovery intent")
 
+    @staticmethod
+    def _checked_payload(row):
+        # SQLite TEXT affinity still permits BLOBs. Require the same storage
+        # type used by the text comparison in complete_publication.
+        if not isinstance(row["payload"], str):
+            raise PublicationError("Expected a text recovery intent")
+        body = row["payload"].encode()
+        if len(body) > MAX_INTENT_BYTES or sha256(body) != row["payload_sha256"]:
+            raise PublicationError("Recovery intent checksum mismatch")
+        return body
+
     def prepared(self):
         with closing(self.connect()) as db:
             rows = db.execute("SELECT i.*,p.started_at FROM publication_intents i JOIN polls p "
@@ -273,9 +282,8 @@ class LiveLedger:
         if not rows:
             return None
         row = dict(rows[0])
-        if len(row["payload"].encode()) > MAX_INTENT_BYTES or sha256(row["payload"].encode()) != row["payload_sha256"]:
-            raise PublicationError("Recovery intent checksum mismatch")
-        row["intent"] = parse_json(row.pop("payload").encode())
+        row["intent"] = parse_json(self._checked_payload(row))
+        del row["payload"]
         return row
 
     @staticmethod
@@ -352,9 +360,7 @@ class LiveLedger:
                 raise PublicationError("Acknowledgement requires a successful poll with a publication intent")
             if row["phase"] == "completed":
                 return
-            body = row["payload"].encode()
-            if len(body) > MAX_INTENT_BYTES or sha256(body) != row["payload_sha256"]:
-                raise PublicationError("Recovery intent checksum mismatch")
+            body = self._checked_payload(row)
             if row[3:] != self._publication_outcome(checked(Intent, parse_json(body))):
                 raise PublicationError("Poll outcome differs from the completed publication")
             db.execute("UPDATE publication_intents SET phase='completed' WHERE poll_id=?", (poll_id,))
