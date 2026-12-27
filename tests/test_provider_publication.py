@@ -2,6 +2,7 @@
 
 import copy
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -918,3 +919,14 @@ def test_changed_payload_blocks_acknowledgement_until_restored(tmp_path, monkeyp
         ledger.acknowledge_publication(row["poll_id"])
         assert ledger.prepared() is None
         assert requests == ["past", "upcoming", "running"]
+
+
+@pytest.mark.parametrize("number", [
+    b"1e500", b"-1e500", b"NaN", b"Infinity",
+    pytest.param(b"9" * 5000, marks=pytest.mark.skipif(
+        not 0 < sys.get_int_max_str_digits() < 5000, reason="Interpreter accepts 5000-digit integers")),
+])
+def test_unreadable_publication_numbers_raise_a_contract_error(number):
+    with pytest.raises(publication.PublicationError):
+        publication.parse_json(b'{"cursor": [' + number + b']}')
+    assert publication.parse_json(b'{"cursor": [1.25e2]}') == {"cursor": [125.0]}

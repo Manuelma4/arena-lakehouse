@@ -6,6 +6,7 @@ fetches providers, fills calendar nulls, or claims a multi-file filesystem commi
 
 import hashlib
 import json
+import math
 import os
 import re
 import uuid
@@ -63,11 +64,22 @@ def _pairs(items):
     return result
 
 
+def _finite_number(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise PublicationError("Nonfinite publication JSON")
+    return value
+
+
 def parse_json(body):
     try:
+        # parse_constant covers NaN and Infinity. A valid exponent can
+        # also overflow when converted to a Python float.
         return json.loads(body.decode("utf-8"), object_pairs_hook=_pairs,
-                          parse_constant=lambda _: (_ for _ in ()).throw(PublicationError("Nonfinite publication JSON")))
-    except (UnicodeError, json.JSONDecodeError, RecursionError):
+                          parse_constant=_finite_number, parse_float=_finite_number)
+    except PublicationError:
+        raise
+    except (ValueError, RecursionError):
         raise PublicationError("Malformed publication JSON") from None
 
 
