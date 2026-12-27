@@ -71,12 +71,29 @@ def _finite_number(token):
     return value
 
 
+def _check_unicode(value):
+    if isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            key.encode("utf-8")
+            _check_unicode(child)
+    elif isinstance(value, list):
+        for child in value:
+            _check_unicode(child)
+
+
 def parse_json(body):
     try:
         # parse_constant covers NaN and Infinity. A valid exponent can
         # also overflow when converted to a Python float.
-        return json.loads(body.decode("utf-8"), object_pairs_hook=_pairs,
-                          parse_constant=_finite_number, parse_float=_finite_number)
+        value = json.loads(body.decode("utf-8"), object_pairs_hook=_pairs,
+                           parse_constant=_finite_number, parse_float=_finite_number)
+        # UTF-8 decoding cannot see lone surrogates hidden in JSON escapes.
+        # Check decoded strings before they reach canonical serialization.
+        if br"\ud" in body or br"\uD" in body:
+            _check_unicode(value)
+        return value
     except PublicationError:
         raise
     except (ValueError, RecursionError):

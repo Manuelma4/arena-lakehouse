@@ -956,3 +956,18 @@ def test_restart_repairs_a_numerically_equal_cursor_revision(tmp_path, monkeypat
         assert restored == original
         assert restarted.ledger.summary() == completed and restarted.ledger.prepared() is None
         assert requests == ["past", "upcoming", "running"]
+
+
+@pytest.mark.parametrize("body", [
+    br'{"cursor": [{"id": "\ud800"}]}',
+    br'{"cursor": {"\udfff": 1}}',
+    br'["\ud800x\udc00"]',
+])
+def test_publication_json_requires_round_trippable_unicode(body):
+    with pytest.raises(publication.PublicationError):
+        publication.parse_json(body)
+    # A valid escaped pair becomes one code point. A literal escape stays text.
+    valid = br'{"\ud83c\udfc6": ["\\ud800"]}'
+    decoded = publication.parse_json(valid)
+    assert decoded == {"\U0001f3c6": [r"\ud800"]}
+    assert publication.parse_json(publication.canonical(decoded)) == decoded
