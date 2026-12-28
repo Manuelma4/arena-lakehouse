@@ -32,6 +32,7 @@ MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_JSON_BYTES = 64 * 1024 * 1024
 MAX_EVENTS = 200_000
 MAX_MATCHES = 100_000
+_SURROGATE_ESCAPE = re.compile(br"\\u[dD][89a-fA-F]")
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Hex16 = Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
 PollID = Annotated[int, Field(ge=1, le=2**63 - 1)]
@@ -91,7 +92,9 @@ def parse_json(body):
                            parse_constant=_finite_number, parse_float=_finite_number)
         # UTF-8 decoding cannot see lone surrogates hidden in JSON escapes.
         # Check decoded strings before they reach canonical serialization.
-        if br"\ud" in body or br"\uD" in body:
+        # Only D800..DFFF can introduce a surrogate. A literal escaped
+        # backslash may trigger a harmless extra walk of the decoded tree.
+        if b"\\" in body and _SURROGATE_ESCAPE.search(body):
             _check_unicode(value)
         return value
     except PublicationError:

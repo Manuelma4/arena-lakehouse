@@ -971,3 +971,17 @@ def test_publication_json_requires_round_trippable_unicode(body):
     decoded = publication.parse_json(valid)
     assert decoded == {"\U0001f3c6": [r"\ud800"]}
     assert publication.parse_json(publication.canonical(decoded)) == decoded
+
+
+def test_bmp_escapes_do_not_trigger_a_second_publication_walk(monkeypatch):
+    def unexpected_walk(_):
+        pytest.fail("No surrogate code unit was present")
+
+    monkeypatch.setattr(publication, "_check_unicode", unexpected_walk)
+    assert publication.parse_json(br'{"\ud55c": ["\uD7FF"]}') == {"한": ["\ud7ff"]}
+
+
+@pytest.mark.parametrize("escape", [br"\uD800", br"\udBff", br"\uDC00", br"\uDFFF"])
+def test_surrogate_detection_covers_mixed_case_and_range_boundaries(escape):
+    with pytest.raises(publication.PublicationError):
+        publication.parse_json(br'{"\ud55c": [{"' + escape + br'": 1}]}')
