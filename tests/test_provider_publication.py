@@ -985,3 +985,19 @@ def test_bmp_escapes_do_not_trigger_a_second_publication_walk(monkeypatch):
 def test_surrogate_detection_covers_mixed_case_and_range_boundaries(escape):
     with pytest.raises(publication.PublicationError):
         publication.parse_json(br'{"\ud55c": [{"' + escape + br'": 1}]}')
+
+
+def test_canonical_catalog_rejects_non_object_rows_even_with_a_matching_checksum(tmp_path):
+    clock = Clock()
+    with panda_client([RESOLVED], []) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        assert worker.poll_once()["status"] == "ready"
+        package = worker.snapshots / selection(worker, clock)["canonical"]["basename"]
+    catalog = package / "catalog.json"
+    manifest = package / "manifest.json"
+    metadata = json.loads(manifest.read_bytes())
+    catalog.write_bytes(publication.canonical([*json.loads(catalog.read_bytes()), None]))
+    metadata["files"]["catalog.json"] = publication.sha256(catalog.read_bytes())
+    manifest.write_bytes(publication.canonical(metadata))
+    with pytest.raises(publication.PublicationError, match="Invalid canonical catalog"):
+        publication.validate_canonical(package, "pandascore", now=clock())

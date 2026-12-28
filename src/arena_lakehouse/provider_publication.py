@@ -344,7 +344,8 @@ def validate_canonical(path, provider, *, now):
     metadata = {name: parse_json(read_bytes(path / f"{name}.json", MAX_JSON_BYTES))
                 for name in ("catalog", "metrics", "lineage", "quality", "incidents")}
     catalog = metadata["catalog"]
-    if not isinstance(catalog, list) or [row.get("name") for row in catalog if isinstance(row, dict)] != list(expected_tables):
+    if (not isinstance(catalog, list) or not all(isinstance(row, dict) for row in catalog)
+            or [row.get("name") for row in catalog] != list(expected_tables)):
         raise PublicationError("Invalid canonical catalog")
     for row in catalog:
         name = row["name"]
