@@ -1036,3 +1036,23 @@ def test_canonical_incidents_preserve_grouped_quarantine_counts(tmp_path, damage
         rewrite(1)
     with pytest.raises(publication.PublicationError):
         publication.validate_canonical(package, "pandascore", now=clock())
+
+
+def test_successful_snapshot_requires_a_pipeline_run_id_even_with_valid_checksums(tmp_path):
+    clock = Clock()
+    with panda_client([RESOLVED], []) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        assert worker.poll_once()["status"] == "ready"
+        package = worker.snapshots / selection(worker, clock)["canonical"]["basename"]
+    publication.validate_canonical(package, "pandascore", now=clock())
+    manifest = package / "manifest.json"
+    metadata = json.loads(manifest.read_bytes())
+    quality = json.loads((package / "quality.json").read_bytes())
+    original = quality["run_id"]
+    for invalid in ("empty", "", original[:-1], original[:-1] + "z"):
+        body = publication.canonical({**quality, "run_id": invalid})
+        (package / "quality.json").write_bytes(body)
+        metadata["files"]["quality.json"] = publication.sha256(body)
+        manifest.write_bytes(publication.canonical(metadata))
+        with pytest.raises(publication.PublicationError, match="quality"):
+            publication.validate_canonical(package, "pandascore", now=clock())

@@ -365,7 +365,8 @@ def validate_canonical(path, provider, *, now):
             raise PublicationError("Invalid canonical metadata records")
     quality = metadata["quality"]
     if (not isinstance(quality, dict) or set(quality) != {"run_id", "checks", "summary"}
-            or not isinstance(quality["run_id"], str) or not isinstance(quality["checks"], list)
+            or not isinstance(quality["run_id"], str) or not re.fullmatch(r"[0-9a-f]{32}", quality["run_id"])
+            or not isinstance(quality["checks"], list)
             or not isinstance(quality["summary"], dict)
             or set(quality["summary"]) != {"valid_events", "quarantined", "last_run_status"}
             or type(quality["summary"]["valid_events"]) is not int
