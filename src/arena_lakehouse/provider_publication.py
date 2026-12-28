@@ -381,12 +381,15 @@ def validate_canonical(path, provider, *, now):
             or row["table"] != "bronze_events" or row["severity"] != "warning"
             or type(row["passed"]) is not int or row["passed"] != len(events)
             or type(row["failed"]) is not int or row["failed"] < 1 for row in checks)
+            # The producer groups quarantined observations by reason.
+            or len({row["rule"] for row in checks}) != len(checks)
             or quality["summary"]["quarantined"] != sum(row["failed"] for row in checks)):
         raise PublicationError("Invalid canonical quality checks")
     incidents = [dict(incident_id=digest(row)[:16], **{key: row[key] for key in ("rule", "table", "severity")},
                       description=f"{row['failed']} quarantined observations", status="open", event_count=row["failed"],
                       remediation="Inspect quarantined source records, correct and replay") for row in checks]
-    if metadata["incidents"] != incidents:
+    if (metadata["incidents"] != incidents
+            or any(type(row["event_count"]) is not int for row in metadata["incidents"])):
         raise PublicationError("Canonical incidents and quality checks mismatch")
     for slug in DOCUMENTS:
         try:

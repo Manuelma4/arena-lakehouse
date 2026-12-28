@@ -1001,3 +1001,38 @@ def test_canonical_catalog_rejects_non_object_rows_even_with_a_matching_checksum
     manifest.write_bytes(publication.canonical(metadata))
     with pytest.raises(publication.PublicationError, match="Invalid canonical catalog"):
         publication.validate_canonical(package, "pandascore", now=clock())
+
+
+@pytest.mark.parametrize("damage", ["flag", "float", "duplicate"])
+def test_canonical_incidents_preserve_grouped_quarantine_counts(tmp_path, damage):
+    clock = Clock()
+    with panda_client([RESOLVED], []) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        assert worker.poll_once()["status"] == "ready"
+        package = worker.snapshots / selection(worker, clock)["canonical"]["basename"]
+    manifest = package / "manifest.json"
+    metadata = json.loads(manifest.read_bytes())
+    quality = json.loads((package / "quality.json").read_bytes())
+    check = dict(rule="fixture", table="bronze_events", passed=1, failed=1, severity="warning")
+    incident = dict(incident_id=publication.digest(check)[:16], rule="fixture", table="bronze_events",
+                    severity="warning", description="1 quarantined observations", status="open", event_count=1,
+                    remediation="Inspect quarantined source records, correct and replay")
+
+    def rewrite(count):
+        quality["checks"] = [check] * count
+        quality["summary"]["quarantined"] = count
+        for name, value in (("quality.json", quality), ("incidents.json", [incident] * count)):
+            body = publication.canonical(value)
+            (package / name).write_bytes(body)
+            metadata["files"][name] = publication.sha256(body)
+        manifest.write_bytes(publication.canonical(metadata))
+
+    rewrite(1)
+    publication.validate_canonical(package, "pandascore", now=clock())
+    if damage == "duplicate":
+        rewrite(2)
+    else:
+        incident["event_count"] = True if damage == "flag" else 1.0
+        rewrite(1)
+    with pytest.raises(publication.PublicationError):
+        publication.validate_canonical(package, "pandascore", now=clock())
