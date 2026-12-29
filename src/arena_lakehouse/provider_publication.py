@@ -281,16 +281,23 @@ def validate_canonical(path, provider, *, now):
             raise PublicationError("Canonical inventory must be regular files")
     if actual != {"manifest.json", *files}:
         raise PublicationError("Canonical inventory mismatch")
-    for name, expected in files.items():
-        relative = _relative(name)
+
+    # Decode the exact bytes that passed the manifest check. Reopening a
+    # pathname could supply a different file between validation and parsing.
+    remaining = dict(files)
+
+    def verified_bytes(name, limit=MAX_JSON_BYTES):
+        nonlocal total
+        expected = remaining.pop(name)
         if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise PublicationError("Invalid canonical checksum")
-        limit = min(MAX_PACKAGE_BYTES - total, MAX_JSON_BYTES if name.endswith((".json", ".jsonl")) else MAX_PACKAGE_BYTES)
-        body = read_bytes(path.joinpath(*relative.parts), limit)
+        body = read_bytes(path / _relative(name), min(MAX_PACKAGE_BYTES - total, limit))
         total += len(body)
         if sha256(body) != expected:
             raise PublicationError("Canonical checksum mismatch")
-    raw_events = read_bytes(path / "bronze/events.jsonl", MAX_JSON_BYTES).splitlines()
+        return body
+
+    raw_events = verified_bytes("bronze/events.jsonl").splitlines()
     if not 1 <= len(raw_events) <= MAX_EVENTS:
         raise PublicationError("Canonical event bound exceeded")
     events, versions, ids = [], set(), set()
@@ -332,17 +339,17 @@ def validate_canonical(path, provider, *, now):
     expected_tables = {"matches": current, "team_stats": team_stats(current), "match_history": history(events)}
     schemas = {}
     for name, rows in expected_tables.items():
-        table = path / f"gold/{name}.parquet"
-        parquet = pq.ParquetFile(table)
-        metadata = parquet.metadata
-        if (metadata.num_rows != len(rows) or sum(metadata.row_group(i).total_byte_size
-                for i in range(metadata.num_row_groups)) > MAX_PACKAGE_BYTES):
-            raise PublicationError("Canonical Gold size mismatch")
         expected_schema = TEAM_STATS_SCHEMA if name == "team_stats" else pa.Table.from_pylist(rows).schema
-        if not parquet.schema_arrow.equals(expected_schema) or pq.read_table(table).to_pylist() != rows:
-            raise PublicationError("Canonical Gold parity mismatch")
+        with pa.BufferReader(verified_bytes(f"gold/{name}.parquet", MAX_PACKAGE_BYTES)) as source:
+            parquet = pq.ParquetFile(source)
+            metadata = parquet.metadata
+            if (metadata.num_rows != len(rows) or sum(metadata.row_group(i).total_byte_size
+                    for i in range(metadata.num_row_groups)) > MAX_PACKAGE_BYTES):
+                raise PublicationError("Canonical Gold size mismatch")
+            if not parquet.schema_arrow.equals(expected_schema) or parquet.read().to_pylist() != rows:
+                raise PublicationError("Canonical Gold parity mismatch")
         schemas[name] = expected_schema
-    metadata = {name: parse_json(read_bytes(path / f"{name}.json", MAX_JSON_BYTES))
+    metadata = {name: parse_json(verified_bytes(f"{name}.json"))
                 for name in ("catalog", "metrics", "lineage", "quality", "incidents")}
     catalog = metadata["catalog"]
     if (not isinstance(catalog, list) or not all(isinstance(row, dict) for row in catalog)
@@ -392,12 +399,14 @@ def validate_canonical(path, provider, *, now):
         raise PublicationError("Canonical incidents and quality checks mismatch")
     for slug in DOCUMENTS:
         try:
-            read_bytes(path / f"docs/{slug}.md", MAX_JSON_BYTES).decode("utf-8")
+            verified_bytes(f"docs/{slug}.md").decode("utf-8")
         except UnicodeError:
             raise PublicationError("Invalid canonical documentation encoding") from None
-    if (parse_json(read_bytes(path / "predictions.json", MAX_JSON_BYTES)) != []
-            or parse_json(read_bytes(path / "model_report.json", MAX_JSON_BYTES)) != {"status": "not_run"}):
+    if (parse_json(verified_bytes("predictions.json")) != []
+            or parse_json(verified_bytes("model_report.json")) != {"status": "not_run"}):
         raise PublicationError("Provider publication must not contain model predictions")
+    if remaining:
+        raise PublicationError("Unchecked canonical inventory")
     return dict(manifest=manifest, matches=current, events=events)
 
 

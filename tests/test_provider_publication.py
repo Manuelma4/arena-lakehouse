@@ -1085,3 +1085,23 @@ def test_canonical_metric_and_lineage_references_match_source_evidence(tmp_path,
     manifest.write_bytes(publication.canonical(metadata))
     with pytest.raises(publication.PublicationError):
         publication.validate_canonical(package, "pandascore", now=clock())
+
+
+def test_canonical_decoders_consume_the_checked_bytes_once(tmp_path, monkeypatch):
+    clock = Clock()
+    with panda_client([RESOLVED], []) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        assert worker.poll_once()["status"] == "ready"
+        package = worker.snapshots / selection(worker, clock)["canonical"]["basename"]
+    expected = publication.validate_canonical(package, "pandascore", now=clock())
+    read = publication.read_bytes
+    seen = []
+
+    def read_once(path, limit):
+        name = path.relative_to(package).as_posix()
+        seen.append(name)
+        return read(path, limit)
+
+    monkeypatch.setattr(publication, "read_bytes", read_once)
+    assert publication.validate_canonical(package, "pandascore", now=clock()) == expected
+    assert sorted(seen) == sorted(["manifest.json", *expected["manifest"]["files"]])
