@@ -22,6 +22,7 @@ from .calendar import CalendarError, _bounded_file, _no_symlink, _payload, _utc,
 from .engine import history, latest, team_stats
 from .schema import MatchEvent, digest, is_provider_identity
 from .snapshot import DOCUMENTS, TEAM_STATS_SCHEMA
+from .source_evidence import SourceEvidenceError, validate_metadata_references
 
 SCHEMA_VERSION = "arena-provider-publication-1.0"
 INTENT_VERSION = "arena-provider-publication-intent-1.0"
@@ -356,13 +357,10 @@ def validate_canonical(path, provider, *, now):
                 or not isinstance(row["description"], str) or row["columns"] != expected_columns
                 or row["primary_key"] != primary_key):
             raise PublicationError("Canonical catalog and Gold schema mismatch")
-    for name, keys in (("metrics", {"name", "description", "unit", "table", "formula"}),
-                       ("lineage", {"source", "target", "transformation"})):
-        rows = metadata[name]
-        if (not isinstance(rows, list) or not 1 <= len(rows) <= 128
-                or any(not isinstance(row, dict) or set(row) != keys
-                       or any(not isinstance(item, str) or not 1 <= len(item) <= 2000 for item in row.values()) for row in rows)):
-            raise PublicationError("Invalid canonical metadata records")
+    try:
+        validate_metadata_references(metadata["metrics"], metadata["lineage"], set(expected_tables))
+    except SourceEvidenceError as exc:
+        raise PublicationError("Invalid canonical metadata records") from exc
     quality = metadata["quality"]
     if (not isinstance(quality, dict) or set(quality) != {"run_id", "checks", "summary"}
             or not isinstance(quality["run_id"], str) or not re.fullmatch(r"[0-9a-f]{32}", quality["run_id"])

@@ -150,6 +150,52 @@ def _inventory(root):
     return actual
 
 
+def validate_metadata_references(metrics, lineage, names):
+    """Check metric and lineage references against the available Gold tables."""
+    if not isinstance(metrics, list) or not 1 <= len(metrics) <= 128:
+        _fail("Invalid metrics")
+    metric_names = set()
+    for metric in metrics:
+        _keys(metric, ("name", "description", "unit", "table", "formula"))
+        for key in ("name", "unit", "table"):
+            _text(metric[key], 120)
+        for key in ("description", "formula"):
+            _text(metric[key])
+        if metric["table"] not in names or metric["name"] in metric_names:
+            _fail("Invalid metric table or duplicate name")
+        metric_names.add(metric["name"])
+    if not isinstance(lineage, list) or not 1 <= len(lineage) <= 128:
+        _fail("Invalid lineage")
+    edges = set()
+    for edge in lineage:
+        _keys(edge, ("source", "target", "transformation"))
+        for key in ("source", "target"):
+            _text(edge[key], 120)
+        _text(edge["transformation"])
+        pair = (edge["source"], edge["target"])
+        if not set(pair) <= (names | {"provider_api_or_replay", "bronze_events", "predictions"}) or pair[0] == pair[1] or pair in edges:
+            _fail("Invalid lineage reference")
+        edges.add(pair)
+    graph = {}
+    for source, target in edges:
+        graph.setdefault(source, set()).add(target)
+    visiting, visited = set(), set()
+
+    def visit(node):
+        if node in visiting:
+            _fail("Cyclic declared lineage")
+        if node in visited:
+            return
+        visiting.add(node)
+        for target in graph.get(node, ()):
+            visit(target)
+        visiting.remove(node)
+        visited.add(node)
+
+    for node in graph:
+        visit(node)
+
+
 def _metadata(documents, root):
     catalog = documents["catalog.json"]
     if not isinstance(catalog, list) or len(catalog) not in (2, 3):
@@ -184,50 +230,7 @@ def _metadata(documents, root):
     actual_tables = {path.stem for path in (root / "gold").glob("*.parquet")}
     if not {"matches", "team_stats"} <= names or names != actual_tables:
         _fail("Catalog does not describe actual Gold tables")
-    metrics = documents["metrics.json"]
-    if not isinstance(metrics, list) or not 1 <= len(metrics) <= 128:
-        _fail("Invalid metrics")
-    metric_names = set()
-    for metric in metrics:
-        _keys(metric, ("name", "description", "unit", "table", "formula"))
-        for key in ("name", "unit", "table"):
-            _text(metric[key], 120)
-        for key in ("description", "formula"):
-            _text(metric[key])
-        if metric["table"] not in names or metric["name"] in metric_names:
-            _fail("Invalid metric table or duplicate name")
-        metric_names.add(metric["name"])
-    lineage = documents["lineage.json"]
-    if not isinstance(lineage, list) or not 1 <= len(lineage) <= 128:
-        _fail("Invalid lineage")
-    edges = set()
-    for edge in lineage:
-        _keys(edge, ("source", "target", "transformation"))
-        for key in ("source", "target"):
-            _text(edge[key], 120)
-        _text(edge["transformation"])
-        pair = (edge["source"], edge["target"])
-        if not set(pair) <= (names | {"provider_api_or_replay", "bronze_events", "predictions"}) or pair[0] == pair[1] or pair in edges:
-            _fail("Invalid lineage reference")
-        edges.add(pair)
-    graph = {}
-    for source, target in edges:
-        graph.setdefault(source, set()).add(target)
-    visiting, visited = set(), set()
-
-    def visit(node):
-        if node in visiting:
-            _fail("Cyclic declared lineage")
-        if node in visited:
-            return
-        visiting.add(node)
-        for target in graph.get(node, ()):
-            visit(target)
-        visiting.remove(node)
-        visited.add(node)
-
-    for node in graph:
-        visit(node)
+    validate_metadata_references(documents["metrics.json"], documents["lineage.json"], names)
     quality = documents["quality.json"]
     _keys(quality, ("run_id", "checks", "summary"))
     _text(quality["run_id"], 120)

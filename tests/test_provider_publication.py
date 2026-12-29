@@ -1056,3 +1056,32 @@ def test_successful_snapshot_requires_a_pipeline_run_id_even_with_valid_checksum
         manifest.write_bytes(publication.canonical(metadata))
         with pytest.raises(publication.PublicationError, match="quality"):
             publication.validate_canonical(package, "pandascore", now=clock())
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "unknown_table", "cycle", "unknown_node", "repeat_edge"])
+def test_canonical_metric_and_lineage_references_match_source_evidence(tmp_path, damage):
+    clock = Clock()
+    with panda_client([RESOLVED], []) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        assert worker.poll_once()["status"] == "ready"
+        package = worker.snapshots / selection(worker, clock)["canonical"]["basename"]
+    manifest = package / "manifest.json"
+    metadata = json.loads(manifest.read_bytes())
+    name = "metrics.json" if damage in ("duplicate", "unknown_table") else "lineage.json"
+    rows = json.loads((package / name).read_bytes())
+    if damage == "duplicate":
+        rows[1]["name"] = rows[0]["name"]
+    elif damage == "unknown_table":
+        rows[0]["table"] = "missing"
+    elif damage == "cycle":
+        rows.append(dict(source="team_stats", target="bronze_events", transformation="fixture"))
+    elif damage == "unknown_node":
+        rows[0]["source"] = "missing"
+    else:
+        rows.append(rows[0])
+    body = publication.canonical(rows)
+    (package / name).write_bytes(body)
+    metadata["files"][name] = publication.sha256(body)
+    manifest.write_bytes(publication.canonical(metadata))
+    with pytest.raises(publication.PublicationError):
+        publication.validate_canonical(package, "pandascore", now=clock())
