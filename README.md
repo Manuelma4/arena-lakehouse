@@ -15,12 +15,11 @@ The project connects a Spark/Delta pipeline for incremental data engineering
 with a SQLite/Arrow reference for acquisition, independent correctness checks
 and publication. Their measurements are reported separately.
 
-The current [service architecture](ARCHITECTURE.md) connects these existing
-publications to two read-only Data API replicas, an authenticated frontend
-gateway and a single-writer Copilot service. REST, SOAP/WSDL, source-pinned
-research and process traces form one local demonstration. Runtime verification
-and its measured limits are recorded in the companion repository; this producer
-increment changes documentation and retains its existing data.
+The public interface between the two repositories is the
+[version 2.0 snapshot contract](https://github.com/Manuelma4/lakehouse-copilot/blob/main/CONTRACT.md).
+The [October architecture notes](ARCHITECTURE.md) describe an earlier local
+service demonstration, including SOAP/WSDL and API replicas. The walkthrough
+below uses files and runs without those services.
 
 ## Run the synthetic showcase locally
 
@@ -56,15 +55,33 @@ changes between captures; the [evidence index](docs/evidence/README.md) retains
 the counts and conditions for each measured import. These collections do not
 constitute a complete live calendar or official standings.
 
-An optional metadata companion preserves catalogue, metrics, declared lineage,
-quality and incidents, bound to the exact published snapshot for independent
-inspection in Arena Copilot.
+### Check a snapshot with Arena Copilot
 
-The consumer also provides a read-only SOAP data adapter over these verified
-publications: source discovery, pinned match details and team statistics through
-a WSDL 1.1/SOAP 1.1 contract. It can run independently without invoking this
-producer or collecting data. See the
-[service contract and deployment boundary](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/soap-data-service.md).
+After running the showcase, stay in the Lakehouse root with its environment
+active. Set `COPILOT` to a separate [Arena Copilot checkout](https://github.com/Manuelma4/lakehouse-copilot)
+with its own virtual environment installed in `.venv`.
+
+```bash
+snapshots="$PWD/data/showcase/snapshots"
+snapshot="$snapshots/$(cat "$snapshots/LATEST")"
+"$COPILOT/.venv/bin/arena-copilot" --snapshot "$snapshot" validate
+```
+
+The command prints the validated manifest. Check that `schema_version` is
+`2.0`, `data_kind` is `synthetic` and `dataset_version` matches the selected
+snapshot's `manifest.json`. Resolving `LATEST` once keeps both commands on the
+same export even if a later run advances the pointer.
+
+To inspect the catalogue, metrics, lineage, quality and incidents separately,
+export a metadata companion to a fresh directory outside the snapshot.
+
+```bash
+python -m arena_lakehouse.source_evidence --snapshot "$snapshot" --output data/showcase/companion
+```
+
+The companion contains those five JSON files, the original source manifest
+and its own manifest. Copilot validation requires the full snapshot, including
+the Gold tables. The companion omits match rows.
 
 ## Processing and publication
 
@@ -156,8 +173,7 @@ within those reports.
 
 ## Development status
 
-The active checkpoint is private. Automatic deployment is disabled during
-development. The [roadmap](ROADMAP.md) maps the implementation to ingestion,
+The [roadmap](ROADMAP.md) maps the implementation to ingestion,
 streaming, workflows, optimization, privacy and deployment learning objectives.
 
 The optional [Databricks profile](docs/databricks-profile.md) supplies Auto Loader,
