@@ -22,7 +22,7 @@ from .calendar import CalendarError, _bounded_file, _no_symlink, _payload, _utc,
 from .engine import history, latest, team_stats
 from .schema import MatchEvent, digest, is_provider_identity
 from .snapshot import DOCUMENTS, TEAM_STATS_SCHEMA
-from .source_evidence import SourceEvidenceError, validate_metadata_references
+from .source_evidence import SourceEvidenceError, valid_metadata_text, validate_metadata_references
 
 SCHEMA_VERSION = "arena-provider-publication-1.0"
 INTENT_VERSION = "arena-provider-publication-intent-1.0"
@@ -366,7 +366,7 @@ def _validate_canonical(path, provider, manifest_bytes, *, now):
                             for field in schemas[name]]
         primary_key = ["sport", "team_id"] if name == "team_stats" else ["match_id", "revision"] if name == "match_history" else ["match_id"]
         if (set(row) != {"name", "layer", "description", "columns", "primary_key"} or row["layer"] != "gold"
-                or not isinstance(row["description"], str) or row["columns"] != expected_columns
+                or not valid_metadata_text(row["description"]) or row["columns"] != expected_columns
                 or row["primary_key"] != primary_key):
             raise PublicationError("Canonical catalog and Gold schema mismatch")
     try:
@@ -388,7 +388,7 @@ def _validate_canonical(path, provider, manifest_bytes, *, now):
     checks = quality["checks"]
     if (len(checks) > 128 or any(not isinstance(row, dict)
             or set(row) != {"rule", "table", "passed", "failed", "severity"}
-            or not isinstance(row["rule"], str) or not 1 <= len(row["rule"]) <= 120
+            or not valid_metadata_text(row["rule"], 120)
             or row["table"] != "bronze_events" or row["severity"] != "warning"
             or type(row["passed"]) is not int or row["passed"] != len(events)
             or type(row["failed"]) is not int or row["failed"] < 1 for row in checks)

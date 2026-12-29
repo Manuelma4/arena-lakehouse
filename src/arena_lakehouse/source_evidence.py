@@ -84,9 +84,13 @@ def _keys(value, names):
         _fail("Unexpected document fields")
 
 
+def valid_metadata_text(value, maximum=2_000):
+    return (isinstance(value, str) and len(value) <= maximum and bool(value.strip())
+            and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+
 def _text(value, maximum=2_000):
-    if not isinstance(value, str) or not value.strip() or len(value) > maximum or any(
-            ord(char) < 32 or ord(char) == 127 for char in value):
+    if not valid_metadata_text(value, maximum):
         _fail("Invalid bounded text")
 
 

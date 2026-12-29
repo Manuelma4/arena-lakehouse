@@ -987,7 +987,8 @@ def test_surrogate_detection_covers_mixed_case_and_range_boundaries(escape):
         publication.parse_json(br'{"\ud55c": [{"' + escape + br'": 1}]}')
 
 
-def test_canonical_catalog_rejects_non_object_rows_even_with_a_matching_checksum(tmp_path):
+@pytest.mark.parametrize("damage", ["non_object", "blank", "too_long", "control"])
+def test_canonical_catalog_rejects_invalid_rows_even_with_a_matching_checksum(tmp_path, damage):
     clock = Clock()
     with panda_client([RESOLVED], []) as client:
         worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
@@ -996,14 +997,19 @@ def test_canonical_catalog_rejects_non_object_rows_even_with_a_matching_checksum
     catalog = package / "catalog.json"
     manifest = package / "manifest.json"
     metadata = json.loads(manifest.read_bytes())
-    catalog.write_bytes(publication.canonical([*json.loads(catalog.read_bytes()), None]))
+    rows = json.loads(catalog.read_bytes())
+    if damage == "non_object":
+        rows.append(None)
+    else:
+        rows[0]["description"] = {"blank": "   ", "too_long": "x" * 2001, "control": "a\tb"}[damage]
+    catalog.write_bytes(publication.canonical(rows))
     metadata["files"]["catalog.json"] = publication.sha256(catalog.read_bytes())
     manifest.write_bytes(publication.canonical(metadata))
-    with pytest.raises(publication.PublicationError, match="Invalid canonical catalog"):
+    with pytest.raises(publication.PublicationError, match="catalog"):
         publication.validate_canonical(package, "pandascore", now=clock())
 
 
-@pytest.mark.parametrize("damage", ["flag", "float", "duplicate"])
+@pytest.mark.parametrize("damage", ["flag", "float", "duplicate", "blank_rule", "control_rule"])
 def test_canonical_incidents_preserve_grouped_quarantine_counts(tmp_path, damage):
     clock = Clock()
     with panda_client([RESOLVED], []) as client:
@@ -1031,6 +1037,10 @@ def test_canonical_incidents_preserve_grouped_quarantine_counts(tmp_path, damage
     publication.validate_canonical(package, "pandascore", now=clock())
     if damage == "duplicate":
         rewrite(2)
+    elif damage in ("blank_rule", "control_rule"):
+        check["rule"] = incident["rule"] = "   " if damage == "blank_rule" else "a\x7fb"
+        incident["incident_id"] = publication.digest(check)[:16]
+        rewrite(1)
     else:
         incident["event_count"] = True if damage == "flag" else 1.0
         rewrite(1)
