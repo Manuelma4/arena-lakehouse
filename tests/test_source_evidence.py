@@ -507,3 +507,25 @@ def test_shared_failure_group_count_bound(snapshot, tmp_path):
     revise(snapshot, "quality.json", quality)
     with pytest.raises(evidence.SourceEvidenceError, match="quality checks"):
         export(snapshot, tmp_path / "packet")
+
+
+@pytest.mark.parametrize("filename", [
+    "gold/matches.parquet", "gold/team_stats.parquet", "gold/match_history.parquet", "predictions.json",
+])
+def test_capture_decodes_only_the_bytes_checked_in_that_pass(snapshot, monkeypatch, filename):
+    expected = evidence._capture(snapshot)
+    target = snapshot / filename
+    read = evidence._read
+
+    def change_after_read(path, limit):
+        original = read(path, limit)
+        if path == target:
+            path.write_bytes(b"changed")
+        return original
+
+    monkeypatch.setattr(evidence, "_read", change_after_read)
+    assert evidence._capture(snapshot) == expected
+    assert target.read_bytes() == b"changed"
+    # The independent pre-publication capture must still detect the change.
+    with pytest.raises(evidence.SourceEvidenceError, match="checksum"):
+        evidence._capture(snapshot)

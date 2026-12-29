@@ -19,6 +19,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 SCHEMA = "arena-source-evidence-1.0"
@@ -200,7 +201,7 @@ def validate_metadata_references(metrics, lineage, names):
         visit(node)
 
 
-def _metadata(documents, root):
+def _metadata(documents, schemas):
     catalog = documents["catalog.json"]
     if not isinstance(catalog, list) or len(catalog) not in (2, 3):
         _fail("Invalid catalog")
@@ -215,7 +216,9 @@ def _metadata(documents, root):
         columns = table["columns"]
         if not isinstance(columns, list) or not 1 <= len(columns) <= 128:
             _fail("Invalid catalog columns")
-        actual_schema = pq.read_schema(root / f"gold/{name}.parquet")
+        if name not in schemas:
+            _fail("Catalog table missing from Gold")
+        actual_schema = schemas[name]
         declared = []
         for column in columns:
             _keys(column, ("name", "type", "description"))
@@ -231,8 +234,7 @@ def _metadata(documents, root):
                         ["match_id", "revision"] if name == "match_history" else ["match_id"])
         if key != expected_key:
             _fail("Invalid catalog primary key")
-    actual_tables = {path.stem for path in (root / "gold").glob("*.parquet")}
-    if not {"matches", "team_stats"} <= names or names != actual_tables:
+    if not {"matches", "team_stats"} <= names or names != set(schemas):
         _fail("Catalog does not describe actual Gold tables")
     validate_metadata_references(documents["metrics.json"], documents["lineage.json"], names)
     quality = documents["quality.json"]
@@ -321,29 +323,37 @@ def _capture(root):
     if actual_directories != declared_directories:
         _fail("Unexpected source directory")
     raw = {"source-manifest.json": manifest_raw}
-    total = 0
+    schemas = {}
+    documents = {}
+    remaining = 512_000_000
     for name, checksum in files.items():
-        total += (root / name).stat().st_size
-        if total > 512_000_000:
-            _fail("Source exceeds size limit")
-        limit = MIB if name in METADATA else 512_000_000
+        limit = min(MIB, remaining) if name in METADATA else remaining
         content = _read(root / name, limit)
+        remaining -= len(content)
         if _hash(content) != checksum:
             _fail("Source checksum mismatch")
-        if name.endswith(".json"):
-            _json(content)
+        # Decode the checked buffer before moving on. The second capture
+        # after staging independently verifies the current source files.
         if name in METADATA:
             raw[name] = content
-    documents = {name: _json(raw[name]) for name in METADATA}
-    _metadata(documents, root)
-    # The companion never copies these rows, but the immutable source still has
-    # to provide the canonical relations that its metadata describes.
-    matches = pq.read_table(root / "gold/matches.parquet").to_pylist()
+            documents[name] = _json(content)
+        elif name == "predictions.json":
+            predictions = _json(content)
+        elif name.endswith(".json"):
+            _json(content)
+        elif PurePosixPath(name).parent == PurePosixPath("gold") and name.endswith(".parquet"):
+            table = PurePosixPath(name).stem
+            with pa.BufferReader(content) as source:
+                parquet = pq.ParquetFile(source)
+                schemas[table] = parquet.schema_arrow
+                if table == "matches":
+                    matches = parquet.read(use_threads=False).to_pylist()
+    _metadata(documents, schemas)
     for table, required_columns in {
         "matches": {"match_id", "sport", "team_a", "team_b", "status", "start_time"},
         "team_stats": {"sport", "team_id", "team_name", "matches", "wins", "draws", "losses", "win_rate"},
     }.items():
-        schema_names = pq.read_schema(root / f"gold/{table}.parquet").names
+        schema_names = schemas[table].names
         if len(schema_names) != len(set(schema_names)) or not required_columns <= set(schema_names):
             _fail("Invalid canonical table schema")
     by_id = {}
@@ -354,7 +364,6 @@ def _capture(root):
             _fail("Invalid canonical match")
         _time(row["start_time"])
         by_id[row["match_id"]] = row
-    predictions = _json(_read(root / "predictions.json", 512_000_000))
     if not isinstance(predictions, list):
         _fail("Invalid prediction payload")
     for prediction in predictions:
