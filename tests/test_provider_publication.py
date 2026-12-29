@@ -1105,3 +1105,43 @@ def test_canonical_decoders_consume_the_checked_bytes_once(tmp_path, monkeypatch
     monkeypatch.setattr(publication, "read_bytes", read_once)
     assert publication.validate_canonical(package, "pandascore", now=clock()) == expected
     assert sorted(seen) == sorted(["manifest.json", *expected["manifest"]["files"]])
+
+
+@pytest.mark.parametrize("role", ["canonical", "calendar"])
+@pytest.mark.parametrize("action", ["describe", "validate"])
+def test_descriptor_and_decoder_use_the_same_manifest(tmp_path, monkeypatch, role, action):
+    import arena_lakehouse.calendar as calendar
+
+    clock = Clock()
+    with panda_client([RESOLVED], []) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        assert worker.poll_once()["status"] == "ready"
+        selected = selection(worker, clock)
+    directory = "snapshots" if role == "canonical" else "calendars"
+    package = worker.root / directory / selected[role]["basename"]
+    target = package / "manifest.json"
+    original = target.read_bytes()
+    read = calendar._bounded_file
+    reads = []
+
+    def swapped(path, limit):
+        if path != target:
+            return read(path, limit)
+        reads.append(path)
+        if len(reads) == 1:
+            return original
+        if role == "canonical":
+            return publication.canonical({**json.loads(original), "producer_version": "other"})
+        return original + b"\n"
+
+    monkeypatch.setattr(calendar, "_bounded_file", swapped)
+    monkeypatch.setattr(publication, "_bounded_file", swapped)
+    if action == "validate":
+        candidate = {key: selected[key] for key in publication.Candidate.model_fields}
+        payload = publication.validate_candidate(worker.root, candidate, now=clock())
+        assert payload[role]["manifest"] == json.loads(original)
+    elif role == "canonical":
+        assert publication.describe_canonical(package, "pandascore", now=clock()) == selected[role]
+    else:
+        assert publication.describe_calendar(package, now=clock()) == selected[role]
+    assert reads == [target]

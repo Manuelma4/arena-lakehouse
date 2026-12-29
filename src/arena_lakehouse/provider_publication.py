@@ -18,7 +18,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from .calendar import CalendarError, _bounded_file, _no_symlink, _payload, _utc, validate_calendar
+from .calendar import CalendarError, _bounded_file, _no_symlink, _payload, _utc, _validate_calendar
 from .engine import history, latest, team_stats
 from .schema import MatchEvent, digest, is_provider_identity
 from .snapshot import DOCUMENTS, TEAM_STATS_SCHEMA
@@ -246,16 +246,21 @@ def _relative(name):
     return path
 
 
-def _descriptor(path, manifest):
+def _descriptor(path, manifest, body):
     return dict(basename=path.name, dataset_version=manifest["dataset_version"],
-                manifest_sha256=sha256(read_bytes(path / "manifest.json", MAX_SELECTOR_BYTES)))
+                manifest_sha256=sha256(body))
 
 
 def validate_canonical(path, provider, *, now):
     """Verify exact bytes and full canonical/Gold parity without model execution."""
     path = Path(path)
     safe(path)
-    manifest = parse_json(read_bytes(path / "manifest.json", MAX_SELECTOR_BYTES))
+    body = read_bytes(path / "manifest.json", MAX_SELECTOR_BYTES)
+    return _validate_canonical(path, provider, body, now=now)
+
+
+def _validate_canonical(path, provider, manifest_bytes, *, now):
+    manifest = parse_json(manifest_bytes)
     fields = {"schema_version", "dataset_version", "producer_version", "generated_at", "as_of", "data_kind", "providers", "files"}
     if (not isinstance(manifest, dict) or set(manifest) != fields or manifest["schema_version"] != "2.0"
             or manifest["data_kind"] != "api" or manifest["providers"] != [provider]
@@ -412,15 +417,20 @@ def validate_canonical(path, provider, *, now):
 
 def describe_canonical(path, provider, *, now):
     path = Path(path)
-    return _descriptor(path, validate_canonical(path, provider, now=now)["manifest"])
+    safe(path)
+    body = read_bytes(path / "manifest.json", MAX_SELECTOR_BYTES)
+    payload = _validate_canonical(path, provider, body, now=now)
+    return _descriptor(path, payload["manifest"], body)
 
 
 def describe_calendar(path, *, now):
     path = Path(path)
-    payload = validate_calendar(path)
+    safe(path)
+    body = read_bytes(path / "manifest.json", MAX_SELECTOR_BYTES)
+    payload = _validate_calendar(path, body)
     if stamp(payload["manifest"]["generated_at"]) > stamp(now):
         raise PublicationError("Calendar publication clock is in the future")
-    return _descriptor(path, payload["manifest"])
+    return _descriptor(path, payload["manifest"], body)
 
 
 def validate_candidate(root, value, *, now):
@@ -443,9 +453,10 @@ def validate_candidate(root, value, *, now):
         if sha256(body) != descriptor["manifest_sha256"]:
             raise PublicationError("Referenced manifest checksum mismatch")
         if role == "canonical":
-            payload = validate_canonical(path, candidate["provider"], now=now)
+            safe(path)
+            payload = _validate_canonical(path, candidate["provider"], body, now=now)
         else:
-            payload = validate_calendar(path)
+            payload = _validate_calendar(path, body)
             if payload["manifest"]["source_scope"] != candidate["source_scope"]:
                 raise PublicationError("Calendar and collection scopes differ")
         manifest = payload["manifest"]

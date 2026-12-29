@@ -518,6 +518,11 @@ def validate_calendar(package: Path) -> dict:
     This proves package consistency, not authenticity of provider response bytes.
     Sources are collector archives supplied at publication, not a signed feed.
     """
+    return _validate_calendar(package)
+
+
+def _validate_calendar(package: Path, manifest_bytes: bytes | None = None) -> dict:
+    """A publication selector can supply the bounded bytes it already checked."""
     package = Path(package).absolute()
     _no_symlink(package)
     if not package.is_dir():
@@ -533,7 +538,9 @@ def validate_calendar(package: Path) -> dict:
         _no_symlink(entry)
         if not entry.is_file():
             raise CalendarError("Calendar package must contain regular files only")
-    manifest = _checked(Manifest, _json(_bounded_file(package / "manifest.json", 64 * 1024)))
+    if manifest_bytes is None:
+        manifest_bytes = _bounded_file(package / "manifest.json", 64 * 1024)
+    manifest = _checked(Manifest, _json(manifest_bytes))
     if set(manifest["files"]) != set(FILES):
         raise CalendarError("Invalid calendar file inventory")
     payload = {}
