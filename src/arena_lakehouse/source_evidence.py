@@ -289,6 +289,21 @@ def _metadata(documents, schemas):
         seen.add(identity)
 
 
+def _retrieval_document(name):
+    path = PurePosixPath(name)
+    return path.parent == PurePosixPath("docs") and path.suffix == ".md"
+
+
+def validate_document(content):
+    """Check the same bytes whose digest was verified for retrieval."""
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SourceEvidenceError("Invalid canonical documentation encoding") from error
+    if not text or text.isspace():
+        _fail("Empty canonical document")
+
+
 def _capture(root):
     manifest_raw = _read(root / "manifest.json", 2 * MIB)
     manifest = _json(manifest_raw)
@@ -309,7 +324,7 @@ def _capture(root):
         _fail("Provider provenance disagrees with data kind")
     files = manifest["files"]
     if not isinstance(files, dict) or not REQUIRED <= set(files) or len(files) > 256 or not any(
-            name.startswith("docs/") and name.endswith(".md") for name in files):
+            _retrieval_document(name) for name in files):
         _fail("Missing required source payload")
     for name, checksum in files.items():
         _name(name)
@@ -339,6 +354,8 @@ def _capture(root):
         if name in METADATA:
             raw[name] = content
             documents[name] = _json(content)
+        elif _retrieval_document(name):
+            validate_document(content)
         elif name == "predictions.json":
             predictions = _json(content)
         elif name.endswith(".json"):

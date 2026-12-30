@@ -22,7 +22,7 @@ from .calendar import CalendarError, _bounded_file, _no_symlink, _payload, _utc,
 from .engine import history, latest, team_stats
 from .schema import MatchEvent, digest, is_provider_identity
 from .snapshot import DOCUMENTS, TEAM_STATS_SCHEMA
-from .source_evidence import SourceEvidenceError, valid_metadata_text, validate_metadata_references
+from .source_evidence import SourceEvidenceError, valid_metadata_text, validate_document, validate_metadata_references
 
 SCHEMA_VERSION = "arena-provider-publication-1.0"
 INTENT_VERSION = "arena-provider-publication-intent-1.0"
@@ -404,9 +404,9 @@ def _validate_canonical(path, provider, manifest_bytes, *, now):
         raise PublicationError("Canonical incidents and quality checks mismatch")
     for slug in DOCUMENTS:
         try:
-            verified_bytes(f"docs/{slug}.md").decode("utf-8")
-        except UnicodeError:
-            raise PublicationError("Invalid canonical documentation encoding") from None
+            validate_document(verified_bytes(f"docs/{slug}.md"))
+        except SourceEvidenceError as error:
+            raise PublicationError(str(error)) from error
     if (parse_json(verified_bytes("predictions.json")) != []
             or parse_json(verified_bytes("model_report.json")) != {"status": "not_run"}):
         raise PublicationError("Provider publication must not contain model predictions")

@@ -559,3 +559,27 @@ def test_export_requires_an_exact_observation_cutoff(snapshot, tmp_path, cutoff)
     manifest["as_of"] = "2026-10-18T01:00:00.0000000+01:00"
     path.write_bytes(json_bytes(manifest))
     assert export(snapshot, target) == target
+
+
+@pytest.mark.parametrize("body", [b"", b" \t\n", b"\xff"])
+def test_source_evidence_requires_usable_markdown(snapshot, tmp_path, body):
+    document = next((snapshot / "docs").glob("*.md"))
+    revise(snapshot, document.relative_to(snapshot).as_posix(), raw=body)
+    target = tmp_path / "packet"
+    with pytest.raises(evidence.SourceEvidenceError, match="document"):
+        export(snapshot, target)
+    assert not target.exists()
+
+
+def test_nested_documents_alone_do_not_supply_retrieval_evidence(snapshot, tmp_path):
+    path = snapshot / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    nested = snapshot / "docs" / "archive"
+    nested.mkdir()
+    for document in (snapshot / "docs").glob("*.md"):
+        moved = document.rename(nested / document.name)
+        manifest["files"][moved.relative_to(snapshot).as_posix()] = manifest["files"].pop(
+            document.relative_to(snapshot).as_posix())
+    path.write_bytes(json_bytes(manifest))
+    with pytest.raises(evidence.SourceEvidenceError, match="required source payload"):
+        export(snapshot, tmp_path / "packet")

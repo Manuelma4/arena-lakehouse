@@ -1171,3 +1171,19 @@ def test_canonical_producer_version_is_usable_in_source_evidence(tmp_path):
         path.write_bytes(publication.canonical({**manifest, "producer_version": version}))
         with pytest.raises(publication.PublicationError, match="canonical manifest"):
             publication.validate_canonical(package, "pandascore", now=clock())
+
+
+def test_canonical_publication_rejects_resealed_blank_documents(tmp_path):
+    clock = Clock()
+    with panda_client([RESOLVED], []) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        assert worker.poll_once()["status"] == "ready"
+        package = worker.snapshots / selection(worker, clock)["canonical"]["basename"]
+    path = package / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    document = next((package / "docs").glob("*.md"))
+    document.write_bytes(b" \t\n")
+    manifest["files"][document.relative_to(package).as_posix()] = publication.sha256(document.read_bytes())
+    path.write_bytes(publication.canonical(manifest))
+    with pytest.raises(publication.PublicationError, match="document"):
+        publication.validate_canonical(package, "pandascore", now=clock())
