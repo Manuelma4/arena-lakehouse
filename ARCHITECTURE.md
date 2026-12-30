@@ -1,19 +1,19 @@
-# Arquitectura de Arena
+# Arena architecture, October 2026
 
-**Objetivo:** presentar Arena como un producto reproducible que demuestre
-ingeniería de datos y software, creación de APIs REST y SOAP/WSDL, separación de
-servicios, autenticación local, trazabilidad entre procesos y escalabilidad de
-lecturas respaldada por mediciones. El frontend debe permitir investigar una
-captura concreta y explicar sus estadísticas conservando la evidencia.
+For the supported producer and consumer interface, start with the
+[snapshot walkthrough](README.md#check-a-snapshot-with-arena-copilot) and
+[version 2.0 contract](https://github.com/Manuelma4/lakehouse-copilot/blob/main/CONTRACT.md).
+The walkthrough uses synthetic data and runs locally without a service cluster.
 
-La prioridad del **19 de octubre de 2026** comprende la arquitectura completa.
-El diseño, los contratos, el launcher y las evidencias de ejecución se mantienen
-en la [arquitectura de servicios del consumidor](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/service-architecture.md).
-Ambos repositorios continúan en `checkpoint/2026-10-08-reprise`.
+The 19 October design explored REST and SOAP/WSDL, local authentication,
+cross-service tracing and read replicas. Its goal was to explain statistics
+from one pinned snapshot while retaining the supporting evidence. The diagram
+below describes that design. The producer does not start those services.
 
-La [entrega verificada del consumidor](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/SERVICE_ARCHITECTURE_2026-10-19.md)
-conserva los resultados de navegación, autenticación, trazas, fallos y medición.
-Este incremento no cambia pipelines ni ejecuta el productor.
+The original consumer notes, `service-architecture.md` and
+`SERVICE_ARCHITECTURE_2026-10-19.md`, belonged to the retired October
+checkpoint. Its navigation, authentication, tracing, failure and capacity
+checks are historical observations. The producer change was documentation only.
 
 ## Fronteras y conexiones
 

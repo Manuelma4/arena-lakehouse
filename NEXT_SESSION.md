@@ -1,29 +1,28 @@
-# Prioridad actual — arquitectura completa, 19 de octubre de 2026
+# Arena handoff history
 
-El objetivo vigente abarca frontend, gateway, Data API REST/SOAP, dos réplicas
-de lectura, Copilot con un único escritor SQLite, autenticación local, trazas y
-una comparación reproducible de capacidad. Leer primero
-[Arquitectura de Arena](ARCHITECTURE.md) y la
-[arquitectura de servicios del consumidor](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/service-architecture.md).
-La implementación y la validación local del runtime están registradas en el
-[checkpoint del consumidor](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/SERVICE_ARCHITECTURE_2026-10-19.md).
-Incluyen navegación autenticada, trazas, caída de réplicas y medición local;
-este incremento del productor cambia documentación solamente.
+For a fresh checkout, follow the [synthetic walkthrough](README.md#check-a-snapshot-with-arena-copilot)
+and the [public snapshot contract](https://github.com/Manuelma4/lakehouse-copilot/blob/main/CONTRACT.md).
+Use `dev` for current development. The October branch was retired. The entries
+below record decisions at the time, including old branch names, consumer
+filenames and local results. Treat their setup and recovery steps as historical.
+A checkout provides neither credentials nor the original captures or local state.
 
-Conservar las publicaciones e investigaciones existentes, usar fuentes gratuitas
-y mantener la restricción de no ingerir datos ni probar Ollama. No iniciar
-proveedores, despliegues o Actions como parte de esta retoma. Un pull no recupera
-los companions, tokens, media ni el estado privado ignorado. La rama de ambos
-repositorios sigue siendo `checkpoint/2026-10-08-reprise`.
+## Service architecture, 19 October 2026
 
-Los puntos siguientes conservan el contexto de hitos anteriores. Sus propuestas
-de adquisición o modelos no sustituyen la prioridad actual.
+The [Arena design](ARCHITECTURE.md) covered the frontend, gateway, REST and
+SOAP APIs, two read replicas, a single SQLite writer for Copilot, local
+authentication, tracing and capacity testing. The consumer notes
+`service-architecture.md` and `SERVICE_ARCHITECTURE_2026-10-19.md` recorded
+authenticated navigation, replica failures and local measurements.
+The producer update only changed documentation. The exercise preserved
+existing publications and investigations, used free sources and excluded
+ingestion, Ollama tests, provider calls, deployments and Actions.
 
-## Checkpoint anterior — SOAP/WSDL, 19 October 2026
+## SOAP/WSDL, 19 October 2026
 
 The owner requested a SOAP service with WSDL to demonstrate API/service architecture.
-Read [the consumer checkpoint](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/SOAP_CHECKPOINT_2026-10-19.md)
-and [service contract](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/soap-data-service.md).
+Read the consumer checkpoint (`SOAP_CHECKPOINT_2026-10-19.md`)
+and service contract (`soap-data-service.md`).
 The independent consumer adapter reads immutable publications without installing
 this producer, invoking collectors or creating investigations. Three operations
 cover source discovery, pinned matches and team statistics with explicit score
@@ -36,7 +35,7 @@ remain next architecture gates. Earlier priorities below are historical.
 ## Earlier handoff — 19 October 2026
 
 Read [Resume Arena on another computer](docs/RESUME_2026-10-19.md).
-Pull the latest `checkpoint/2026-10-08-reprise` in both private repositories.
+The two repositories used the October checkpoint at the time.
 The owner approved both calendar years 2026 and 2027 for football and VALORANT.
 The consumer now integrates Calendar in its main application and includes a
 separate frozen documentation retrieval study. This producer increment contains
@@ -50,7 +49,7 @@ The portfolio goal remains incomplete. Earlier entries below are historical.
 # Approved source-evidence delivery — 19 October 2026
 
 The owner approved incorporating the reviewed source inspector and saving/pushing
-the two private repositories. Continue on `checkpoint/2026-10-08-reprise` and read
+the two private repositories. See
 [the delivery record](docs/SOURCE_EVIDENCE_DELIVERY_2026-10-19.md).
 
 The producer now exports the checked seven-file metadata companion. The consumer
@@ -87,9 +86,9 @@ state files were unchanged. No producer transformations or captures changed.
 No new provider acquisition, national Current activation, model operation,
 Actions dispatch or deployment occurred. The owner approved saving and pushing
 the reviewed increment to both private repositories. Consumer commit
-[`a9b6899`](https://github.com/Manuelma4/lakehouse-copilot/commit/a9b6899f4a6c6c13785fd261417b3286fb6787f2)
+`a9b6899f4a6c6c13785fd261417b3286fb6787f2`
 is now pushed. Read its
-[approved checkpoint](https://github.com/Manuelma4/lakehouse-copilot/blob/a9b6899f4a6c6c13785fd261417b3286fb6787f2/docs/REGULATION_TEAM_CHECKPOINT_2026-10-19.md).
+approved checkpoint (`REGULATION_TEAM_CHECKPOINT_2026-10-19.md`).
 This producer checkpoint contains continuation documentation only.
 The separate local `feature/source-evidence` worktrees, including the subsequent
 metadata inspector, are excluded from this approval and have not been committed,
@@ -98,28 +97,28 @@ The consumer preview is running on port 8000; read its
 `docs/evidence/team-regulation-local-2026-10-19.json` for the scoped acceptance
 and preserved initial failure/correction. Original browser fixture bytes remain
 unchanged; a new current-only fixture holds the corrected calendar-conflict case.
-Continue on `checkpoint/2026-10-08-reprise` in both clones. The goal remains open.
+The goal remained open at that checkpoint.
 
 ## Earlier approved logo and navigation checkpoint
 
 The consumer's nonvisual verification increment is
-[`119d73d`](https://github.com/Manuelma4/lakehouse-copilot/commit/119d73d06bb3691d547122ac2a3ecf932c58ba08).
-Its [cross-browser review](https://github.com/Manuelma4/lakehouse-copilot/blob/119d73d06bb3691d547122ac2a3ecf932c58ba08/docs/cross-browser-2026-10-19.md)
+`119d73d06bb3691d547122ac2a3ecf932c58ba08`.
+Its cross-browser review (`cross-browser-2026-10-19.md`)
 records 56 selected Firefox headless cases, 24 Chromium media cases and six
 actual retained team-profile scenes. Only two checksum bytes in an original
 PNG test fixture changed; product code, captures, forecasts and the reviewed
-interface remain unchanged. Pull the same private checkpoint branch for the
-new test configuration and handoff. The roadmap now reports the retained
+interface remain unchanged. The checkpoint included the new test
+configuration and handoff. The roadmap now reports the retained
 12-edition, 279-profile Archive. The next scope choice remains pending;
 no acquisition, model operation or public deployment is part of this increment.
 
 The owner approved saving and pushing the reviewed follow-up to both private
 repositories. Consumer commit
-[`3e72d61`](https://github.com/Manuelma4/lakehouse-copilot/commit/3e72d61e3ed1d0660ff5bbe586690e56a993bd61)
+`3e72d61e3ed1d0660ff5bbe586690e56a993bd61`
 contains exact-ID media recovery/retry, Archive refresh recovery, preserved
 forecast-to-match-to-team navigation, the reference comparison and scoped tests.
-Read its [checkpoint and continuation gates](https://github.com/Manuelma4/lakehouse-copilot/blob/3e72d61e3ed1d0660ff5bbe586690e56a993bd61/docs/LOGO_NAVIGATION_CHECKPOINT_2026-10-19.md)
-after pulling `checkpoint/2026-10-08-reprise` in both existing clones.
+Read its checkpoint and continuation gates (`LOGO_NAVIGATION_CHECKPOINT_2026-10-19.md`)
+for the scope of that review.
 
 This producer checkpoint changes continuation documentation only. Main, Pages,
 release tags, fresh acquisition, model work and deferred team/chat migration are
@@ -176,13 +175,12 @@ separately when moving machines; keep credentials local.
 
 The owner approved the research interface and retained the original Arena /
 Open Ground identity. Consumer commit
-[`cdef7c7`](https://github.com/Manuelma4/lakehouse-copilot/commit/cdef7c7cbeacb067186586a650dc77c6f9414f7a)
+`cdef7c7cbeacb067186586a650dc77c6f9414f7a`
 contains the interface, reusable brand kit, professional English README and final
 local evidence: 189 browser cases passed with four intentional skips. Read the
-[approved checkpoint](https://github.com/Manuelma4/lakehouse-copilot/blob/cdef7c7cbeacb067186586a650dc77c6f9414f7a/docs/CHECKPOINT_2026-10-19.md)
-and consumer `NEXT_SESSION.md` after pulling `checkpoint/2026-10-08-reprise` in
-both existing clones. Both repositories remain private; main and public Pages
-deployment remain separate gates.
+approved checkpoint (`CHECKPOINT_2026-10-19.md`)
+and consumer `NEXT_SESSION.md` from that date. Both repositories were private
+at the time. A public release required separate approval.
 
 This producer increment changes only README and continuation documentation.
 No producer code, ingestion, forecasts, ledgers, model operation or managed
@@ -202,8 +200,8 @@ download, test or inference is part of this checkpoint.
 ## Earlier handoff — 19 October 2026
 
 The owner requested a committed checkpoint for continuing on another computer.
-Pull `checkpoint/2026-10-08-reprise` in both repositories, then read
-[the consumer handoff](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/HANDOFF_2026-10-19.md).
+The instructions referenced
+the consumer handoff (`HANDOFF_2026-10-19.md`).
 Both clones include the 15 October remote commits. This handoff changes only
 documentation. Frontend review is the immediate priority; team UI/chat migration
 and national activation remain unfinished. Preserve local credentials and newer
@@ -213,7 +211,7 @@ Earlier entries below describe their own session state.
 ## Previous priority — frontend only, 15 October 2026
 
 The owner's latest instruction is frontend work only, without ingestion.
-Read [the consumer frontend handoff](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/FRONTEND_2026-10-15.md).
+Read the consumer frontend handoff (`FRONTEND_2026-10-15.md`).
 Responsive profiles, mobile navigation, pagination and Archive/Saved layouts
 are implemented and checked. This producer increment changes documentation only.
 The 536 active Current files, 21 consumer trace databases and original
@@ -227,7 +225,7 @@ no Ollama install, start, probe, test, download or inference.
 
 Both clones were pulled and the consumer recovered the verified 14 October
 private state, preserving local credentials and backing up differing files.
-Read [the current consumer continuation](https://github.com/Manuelma4/lakehouse-copilot/blob/checkpoint/2026-10-08-reprise/docs/CONTINUATION_2026-10-15.md).
+The consumer continuation was (`CONTINUATION_2026-10-15.md`).
 Its pure 90-minute team projection and bounded pinned companion API now pass
 53 new tests, 170 regressions and 1,575 actual-data arithmetic/form checks.
 The active 2,132-match capture, isolated 155-match national capture and original
@@ -238,8 +236,7 @@ Only free sources; no Ollama install, start, probe, test, download or inference.
 
 ## Earlier handoff — 14 October 2026
 
-**Owner-requested handoff:** pull `checkpoint/2026-10-08-reprise` in both clones,
-then read `lakehouse-copilot/docs/HANDOFF_2026-10-14.md`. The consumer commit
+The owner requested a handoff through `lakehouse-copilot/docs/HANDOFF_2026-10-14.md`. The consumer commit
 `777b275` finishes both match-list score projections and compact match details.
 The existing private-state asset remains compatible; no provider data or saved
 state changed afterward. Regulation-based team statistics/chat are design-only
@@ -423,7 +420,7 @@ release remain open. Details and evidence are in the current reprise guide.
 # Verified checkpoint and next session
 
 **Latest continuation (8 October, this PC):** read the shared consumer
-[Planning actual](../lakehouse-copilot/docs/PLANNING_ACTUAL_2026-10-08.md)
+planning note (`PLANNING_ACTUAL_2026-10-08.md`)
 and [historical v2 producer](docs/historical-football-editions-v2.md).
 The active Current workspace is `data/live-extended-20261008`; earlier folders
 are preserved. Optional football season/venue context is published from exact
