@@ -529,3 +529,24 @@ def test_capture_decodes_only_the_bytes_checked_in_that_pass(snapshot, monkeypat
     # The independent pre-publication capture must still detect the change.
     with pytest.raises(evidence.SourceEvidenceError, match="checksum"):
         evidence._capture(snapshot)
+
+
+@pytest.mark.parametrize("cutoff", [
+    "2026-10-18T00:00:00.0000001Z",
+    "2026-10-18T01:00:00+00:60",
+    "2026-10-18T00:00:00+00:00:00.1",
+    "0001-01-01T00:00:00+01:00",
+])
+def test_export_requires_an_exact_observation_cutoff(snapshot, tmp_path, cutoff):
+    path = snapshot / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["as_of"] = cutoff
+    path.write_bytes(json_bytes(manifest))
+    target = tmp_path / "packet"
+    with pytest.raises(evidence.SourceEvidenceError, match="Invalid UTC timestamp"):
+        export(snapshot, target)
+    assert not target.exists()
+    # Extra zeroes lose no precision, and this instant equals publication.
+    manifest["as_of"] = "2026-10-18T01:00:00.0000000+01:00"
+    path.write_bytes(json_bytes(manifest))
+    assert export(snapshot, target) == target

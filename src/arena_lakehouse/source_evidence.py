@@ -22,6 +22,8 @@ from pathlib import Path, PurePosixPath
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .schema import parse_precise_time
+
 SCHEMA = "arena-source-evidence-1.0"
 METADATA = ("catalog.json", "metrics.json", "lineage.json", "quality.json", "incidents.json")
 SOURCE_FILES = {"source-manifest.json", *METADATA}
@@ -104,11 +106,11 @@ def _time(value):
     if not isinstance(value, str) or len(value) > 40 or "T" not in value:
         _fail("Invalid UTC timestamp")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = parse_precise_time(value)
         if parsed.tzinfo is None or parsed.utcoffset() is None:
             _fail("Timestamps must be timezone aware")
         return parsed.astimezone(timezone.utc)
-    except ValueError as error:
+    except (ValueError, OverflowError) as error:
         raise SourceEvidenceError("Invalid UTC timestamp") from error
 
 
