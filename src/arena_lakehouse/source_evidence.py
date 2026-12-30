@@ -368,8 +368,13 @@ def _capture(root):
         by_id[row["match_id"]] = row
     if not isinstance(predictions, list):
         _fail("Invalid prediction payload")
+    predicted = set()
     for prediction in predictions:
-        match = by_id.get(prediction.get("match_id")) if isinstance(prediction, dict) else None
+        match_id = prediction.get("match_id") if isinstance(prediction, dict) else None
+        if not isinstance(match_id, str) or not match_id.strip() or match_id in predicted:
+            _fail("Invalid or duplicate prediction match ID")
+        predicted.add(match_id)
+        match = by_id.get(match_id)
         if not match or match["status"] != "scheduled" or prediction.get("sport") != match["sport"]:
             _fail("Prediction does not match canonical data")
         probabilities = prediction.get("probabilities")
@@ -378,6 +383,7 @@ def _capture(root):
                 or any(type(value) not in (int, float) or not 0 <= value <= 1 for value in probabilities.values())
                 or not math.isclose(sum(probabilities.values()), 1, abs_tol=1e-6)
                 or prediction.get("data_kind") != manifest["data_kind"]
+                or "as_of" not in prediction
                 or _time(prediction["as_of"]) != _time(manifest["as_of"])
                 or _time(prediction["as_of"]) >= _time(match["start_time"])):
             _fail("Invalid temporal prediction evidence")

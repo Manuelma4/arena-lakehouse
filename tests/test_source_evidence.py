@@ -363,7 +363,10 @@ def test_unsupported_platform_refuses_publication(tmp_path, monkeypatch):
         evidence._publish(tmp_path / "stage", tmp_path / "target")
 
 
-@pytest.mark.parametrize("change", ["valid", "boolean_probability", "wrong_kind", "wrong_cutoff", "unknown_match"])
+@pytest.mark.parametrize("change", [
+    "valid", "boolean_probability", "wrong_kind", "wrong_cutoff", "unknown_match",
+    "duplicate_match", "unhashable_match", "missing_cutoff",
+])
 def test_prediction_contract_verified_even_when_not_exported(snapshot, tmp_path, change):
     manifest = json.loads((snapshot / "manifest.json").read_bytes())
     match = max((row for row in pq.read_table(snapshot / "gold/matches.parquet").to_pylist()
@@ -380,13 +383,19 @@ def test_prediction_contract_verified_even_when_not_exported(snapshot, tmp_path,
         prediction["as_of"] = match["start_time"]
     elif change == "unknown_match":
         prediction["match_id"] = "absent"
-    revise(snapshot, "predictions.json", [prediction])
+    elif change == "unhashable_match":
+        prediction["match_id"] = [match["match_id"]]
+    elif change == "missing_cutoff":
+        del prediction["as_of"]
+    rows = [prediction, prediction] if change == "duplicate_match" else [prediction]
+    revise(snapshot, "predictions.json", rows)
     if change == "valid":
         packet = export(snapshot, tmp_path / "packet")
         assert "predictions.json" not in contents(packet)
     else:
-        with pytest.raises(evidence.SourceEvidenceError):
+        with pytest.raises(evidence.SourceEvidenceError, match="(?i)prediction"):
             export(snapshot, tmp_path / "packet")
+        assert not (tmp_path / "packet").exists()
 
 
 def test_unicode_paths_keep_legacy_snapshot_fingerprint(snapshot, tmp_path):
