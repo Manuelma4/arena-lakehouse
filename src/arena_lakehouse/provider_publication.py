@@ -265,7 +265,7 @@ def _validate_canonical(path, provider, manifest_bytes, *, now):
     if (not isinstance(manifest, dict) or set(manifest) != fields or manifest["schema_version"] != "2.0"
             or manifest["data_kind"] != "api" or manifest["providers"] != [provider]
             or not isinstance(manifest["dataset_version"], str) or not re.fullmatch(r"[0-9a-f]{16}", manifest["dataset_version"])
-            or not isinstance(manifest["producer_version"], str) or not 1 <= len(manifest["producer_version"]) <= 50):
+            or not valid_metadata_text(manifest["producer_version"], 50)):
         raise PublicationError("Invalid canonical manifest")
     if not stamp(manifest["as_of"]) <= stamp(manifest["generated_at"]) <= stamp(now):
         raise PublicationError("Invalid canonical publication clock")

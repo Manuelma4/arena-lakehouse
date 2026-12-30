@@ -41,6 +41,9 @@ Canonical descriptors have the same three fields and a
 Calendar basenames are `calendar-<16 lowercase hex>` under sibling `calendars`.
 The version in each basename must match its manifest and descriptor. Paths are
 basenames, never arbitrary paths. `manifest_sha256` hashes exact manifest bytes.
+The canonical manifest must identify its producer. `producer_version` accepts
+1–50 characters, requires non-whitespace text and excludes ASCII control
+characters and DEL. This keeps the version usable in the source evidence export.
 
 The fingerprint is SHA-256 of every field except `fingerprint`, serialized as
 sorted, compact UTF-8 JSON with `ensure_ascii=False`, separators `(',', ':')`,

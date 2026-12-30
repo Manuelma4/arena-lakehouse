@@ -1155,3 +1155,19 @@ def test_descriptor_and_decoder_use_the_same_manifest(tmp_path, monkeypatch, rol
     else:
         assert publication.describe_calendar(package, now=clock()) == selected[role]
     assert reads == [target]
+
+
+def test_canonical_producer_version_is_usable_in_source_evidence(tmp_path):
+    clock = Clock()
+    with panda_client([RESOLVED], []) as client:
+        worker = LiveWorker(tmp_path, LiveConfig("pandascore"), client=client, clock=clock)
+        assert worker.poll_once()["status"] == "ready"
+        package = worker.snapshots / selection(worker, clock)["canonical"]["basename"]
+    path = package / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    path.write_bytes(publication.canonical({**manifest, "producer_version": "v" * 50}))
+    publication.validate_canonical(package, "pandascore", now=clock())
+    for version in ("  ", "dev\n1", "v\x7f", "v" * 51):
+        path.write_bytes(publication.canonical({**manifest, "producer_version": version}))
+        with pytest.raises(publication.PublicationError, match="canonical manifest"):
+            publication.validate_canonical(package, "pandascore", now=clock())
