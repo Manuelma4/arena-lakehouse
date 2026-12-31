@@ -627,3 +627,27 @@ def test_match_identity_is_usable_even_without_predictions(snapshot, tmp_path, i
     with pytest.raises(evidence.SourceEvidenceError, match="canonical match"):
         export(snapshot, tmp_path / "packet")
     assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("change", ["duplicate", "blank", "unknown_sport", "other_sport"])
+def test_team_stats_respects_its_composite_primary_key(snapshot, tmp_path, change):
+    path = snapshot / "gold/team_stats.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    if change == "duplicate":
+        rows[1].update({key: rows[0][key] for key in ("sport", "team_id")})
+    elif change == "blank":
+        rows[0]["team_id"] = " "
+    elif change == "unknown_sport":
+        rows[0]["sport"] = "other"
+    else:
+        rows[0].update(sport="football", team_id="shared-id")
+        rows[1].update(sport="valorant", team_id="shared-id")
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    revise(snapshot, "gold/team_stats.parquet", raw=path.read_bytes())
+    if change == "other_sport":
+        export(snapshot, tmp_path / "packet")
+    else:
+        with pytest.raises(evidence.SourceEvidenceError, match="team statistics"):
+            export(snapshot, tmp_path / "packet")
+        assert not (tmp_path / "packet").exists()

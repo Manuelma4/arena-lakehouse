@@ -367,6 +367,8 @@ def _capture(root):
                 schemas[table] = parquet.schema_arrow
                 if table == "matches":
                     matches = parquet.read(use_threads=False).to_pylist()
+                elif table == "team_stats":
+                    team_keys = parquet.read(columns=["sport", "team_id"], use_threads=False)
     _metadata(documents, schemas)
     for table, required_columns in {
         "matches": {"match_id", "sport", "team_a", "team_b", "status", "start_time"},
@@ -375,6 +377,13 @@ def _capture(root):
         schema_names = schemas[table].names
         if len(schema_names) != len(set(schema_names)) or not required_columns <= set(schema_names):
             _fail("Invalid canonical table schema")
+    seen_teams = set()
+    for team in team_keys.to_pylist():
+        key = (team["sport"], team["team_id"])
+        if (key[0] not in ("football", "valorant") or not valid_metadata_text(key[1])
+                or key in seen_teams):
+            _fail("Invalid or duplicate team statistics identity")
+        seen_teams.add(key)
     by_id = {}
     for row in matches:
         if (any(not valid_metadata_text(row.get(key)) for key in ("match_id", "team_a", "team_b"))
