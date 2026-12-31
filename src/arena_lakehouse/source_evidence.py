@@ -377,7 +377,7 @@ def _capture(root):
             _fail("Invalid canonical table schema")
     by_id = {}
     for row in matches:
-        if (not isinstance(row.get("match_id"), str) or row["match_id"] in by_id
+        if (not valid_metadata_text(row.get("match_id")) or row["match_id"] in by_id
                 or row.get("sport") not in ("football", "valorant")
                 or row.get("status") not in ("scheduled", "running", "finished", "cancelled", "postponed")):
             _fail("Invalid canonical match")

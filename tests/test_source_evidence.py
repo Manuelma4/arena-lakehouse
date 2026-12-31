@@ -583,3 +583,18 @@ def test_nested_documents_alone_do_not_supply_retrieval_evidence(snapshot, tmp_p
     path.write_bytes(json_bytes(manifest))
     with pytest.raises(evidence.SourceEvidenceError, match="required source payload"):
         export(snapshot, tmp_path / "packet")
+
+
+@pytest.mark.parametrize("identifier", ["", "  ", "league\n123"])
+def test_match_identity_is_usable_even_without_predictions(snapshot, tmp_path, identifier):
+    path = snapshot / "gold/matches.parquet"
+    table = pq.read_table(path)
+    column = table.schema.get_field_index("match_id")
+    ids = table.column(column).to_pylist()
+    ids[0] = identifier
+    table = table.set_column(column, table.schema.field(column), [pa.array(ids)])
+    pq.write_table(table, path)
+    revise(snapshot, "gold/matches.parquet", raw=path.read_bytes())
+    with pytest.raises(evidence.SourceEvidenceError, match="canonical match"):
+        export(snapshot, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()
