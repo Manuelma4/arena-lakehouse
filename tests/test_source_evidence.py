@@ -641,8 +641,8 @@ def test_team_stats_respects_its_composite_primary_key(snapshot, tmp_path, chang
     elif change == "unknown_sport":
         rows[0]["sport"] = "other"
     else:
-        rows[0].update(sport="football", team_id="shared-id")
-        rows[1].update(sport="valorant", team_id="shared-id")
+        for sport in ("football", "valorant"):
+            next(row for row in rows if row["sport"] == sport)["team_id"] = "shared-id"
     pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
     revise(snapshot, "gold/team_stats.parquet", raw=path.read_bytes())
     if change == "other_sport":
@@ -651,3 +651,29 @@ def test_team_stats_respects_its_composite_primary_key(snapshot, tmp_path, chang
         with pytest.raises(evidence.SourceEvidenceError, match="team statistics"):
             export(snapshot, tmp_path / "packet")
         assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("case", ["empty", "negative", "sum", "rate", "nan", "draw"])
+def test_team_outcomes_must_explain_the_win_rate(snapshot, tmp_path, case):
+    path = snapshot / "gold/team_stats.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    team = rows[0]
+    team.update(matches=4, wins=2, draws=0, losses=2, win_rate=0.5)
+    if case == "empty":
+        team.update(matches=0, wins=0, losses=0, win_rate=0.0)
+    elif case == "negative":
+        team.update(draws=-1, losses=3)
+    elif case == "sum":
+        team["losses"] = 1
+    elif case == "rate":
+        team["win_rate"] = 0.75
+    elif case == "nan":
+        team["win_rate"] = float("nan")
+    else:
+        team.update(sport="valorant", team_id="unique", draws=1, losses=1)
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    revise(snapshot, "gold/team_stats.parquet", raw=path.read_bytes())
+    with pytest.raises(evidence.SourceEvidenceError, match="team outcomes"):
+        export(snapshot, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()
