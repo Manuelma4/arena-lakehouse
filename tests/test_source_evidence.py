@@ -365,7 +365,7 @@ def test_unsupported_platform_refuses_publication(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("change", [
     "valid", "boolean_probability", "wrong_kind", "wrong_cutoff", "unknown_match",
-    "duplicate_match", "unhashable_match", "missing_cutoff",
+    "duplicate_match", "unhashable_match", "missing_cutoff", "fixture", "team_a", "team_b", "kickoff",
 ])
 def test_prediction_contract_verified_even_when_not_exported(snapshot, tmp_path, change):
     manifest = json.loads((snapshot / "manifest.json").read_bytes())
@@ -375,7 +375,13 @@ def test_prediction_contract_verified_even_when_not_exported(snapshot, tmp_path,
     probabilities = {"a": 0.5, "b": 0.5} if match["sport"] == "valorant" else {"a": 0.4, "draw": 0.2, "b": 0.4}
     prediction = dict(match_id=match["match_id"], sport=match["sport"], probabilities=probabilities,
                       data_kind=manifest["data_kind"], as_of=manifest["as_of"])
-    if change == "boolean_probability":
+    if change == "fixture":
+        prediction.update({key: match[key] for key in ("team_a", "team_b", "start_time")})
+    elif change in ("team_a", "team_b"):
+        prediction[change] = "Unrelated team"
+    elif change == "kickoff":
+        prediction["start_time"] = manifest["as_of"]
+    elif change == "boolean_probability":
         probabilities.update(a=True, b=False)
     elif change == "wrong_kind":
         prediction["data_kind"] = "api"
@@ -389,7 +395,7 @@ def test_prediction_contract_verified_even_when_not_exported(snapshot, tmp_path,
         del prediction["as_of"]
     rows = [prediction, prediction] if change == "duplicate_match" else [prediction]
     revise(snapshot, "predictions.json", rows)
-    if change == "valid":
+    if change in ("valid", "fixture"):
         packet = export(snapshot, tmp_path / "packet")
         assert "predictions.json" not in contents(packet)
     else:

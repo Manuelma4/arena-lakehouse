@@ -394,6 +394,11 @@ def _capture(root):
         match = by_id.get(match_id)
         if not match or match["status"] != "scheduled" or prediction.get("sport") != match["sport"]:
             _fail("Prediction does not match canonical data")
+        # Minimal forecasts omit display fields. When supplied, they must
+        # describe the same fixture as the match ID, including side order.
+        if (any(key in prediction and prediction[key] != match[key] for key in ("team_a", "team_b"))
+                or ("start_time" in prediction and _time(prediction["start_time"]) != _time(match["start_time"]))):
+            _fail("Prediction fixture disagrees with canonical data")
         probabilities = prediction.get("probabilities")
         classes = {"a", "b", "draw"} if match["sport"] == "football" else {"a", "b"}
         if (not isinstance(probabilities, dict) or set(probabilities) != classes
