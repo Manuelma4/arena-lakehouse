@@ -363,6 +363,29 @@ def test_unsupported_platform_refuses_publication(tmp_path, monkeypatch):
         evidence._publish(tmp_path / "stage", tmp_path / "target")
 
 
+@pytest.mark.parametrize("side", ["team_a", "team_b"])
+@pytest.mark.parametrize("forecast", [False, True])
+def test_match_team_names_are_required_independently_of_forecasts(snapshot, tmp_path, side, forecast):
+    path = snapshot / "gold/matches.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    match = max((row for row in rows if row["status"] == "scheduled"), key=lambda row: row["start_time"])
+    match[side] = " "
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    revise(snapshot, "gold/matches.parquet", raw=path.read_bytes())
+    if forecast:
+        manifest = json.loads((snapshot / "manifest.json").read_bytes())
+        probabilities = {"a": 0.5, "b": 0.5}
+        if match["sport"] == "football":
+            probabilities["draw"] = 0.0
+        prediction = {key: match[key] for key in ("match_id", "sport", "team_a", "team_b", "start_time")}
+        prediction.update(probabilities=probabilities, as_of=manifest["as_of"], data_kind=manifest["data_kind"])
+        revise(snapshot, "predictions.json", [prediction])
+    with pytest.raises(evidence.SourceEvidenceError, match="canonical match"):
+        export(snapshot, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()
+
+
 @pytest.mark.parametrize("change", [
     "valid", "boolean_probability", "wrong_kind", "wrong_cutoff", "unknown_match",
     "duplicate_match", "unhashable_match", "missing_cutoff", "fixture", "team_a", "team_b", "kickoff",
