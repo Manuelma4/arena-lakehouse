@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .engine import team_stats as aggregate_teams
 from .schema import parse_precise_time
 
 SCHEMA = "arena-source-evidence-1.0"
@@ -370,7 +371,8 @@ def _capture(root):
                     matches = parquet.read(use_threads=False).to_pylist()
                 elif table == "team_stats":
                     team_stats = parquet.read(
-                        columns=["sport", "team_id", "matches", "wins", "draws", "losses", "win_rate"],
+                        columns=["sport", "team_id", "team_name", "matches", "wins", "draws", "losses",
+                                 "score_for", "score_against", "last_match_at", "win_rate"],
                         use_threads=False,
                     )
     _metadata(documents, schemas)
@@ -378,18 +380,19 @@ def _capture(root):
         "matches": {"match_id", "sport", "team_a", "team_b", "team_a_id", "team_b_id",
                     "competition", "status", "start_time", "observed_at", "completed_at",
                     "score_a", "score_b", "best_of"},
-        "team_stats": {"sport", "team_id", "team_name", "matches", "wins", "draws", "losses", "win_rate"},
+        "team_stats": {"sport", "team_id", "team_name", "matches", "wins", "draws", "losses",
+                       "score_for", "score_against", "last_match_at", "win_rate"},
     }.items():
         schema_names = schemas[table].names
         if len(schema_names) != len(set(schema_names)) or not required_columns <= set(schema_names):
             _fail("Invalid canonical table schema")
-    seen_teams = set()
+    seen_teams = {}
     for team in team_stats.to_pylist():
         key = (team["sport"], team["team_id"])
         if (key[0] not in ("football", "valorant") or not valid_metadata_text(key[1])
                 or key in seen_teams):
             _fail("Invalid or duplicate team statistics identity")
-        seen_teams.add(key)
+        seen_teams[key] = team
         played = team["matches"]
         outcomes = (team["wins"], team["draws"], team["losses"])
         rate = team["win_rate"]
@@ -410,11 +413,15 @@ def _capture(root):
             _fail("Invalid canonical match")
         start = _time(row["start_time"])
         observed = _time(row["observed_at"])
+        row["observed_at"] = observed
         if observed > cutoff:
             _fail("Invalid match observation after snapshot cutoff")
         completed = row["completed_at"]
         if row["status"] == "finished":
-            if completed is None or not start < _time(completed) <= observed:
+            if completed is None:
+                _fail("Missing match completion time")
+            row["completed_at"] = _time(completed)
+            if not start < row["completed_at"] <= observed:
                 _fail("Invalid match completion time")
         elif completed is not None:
             _fail("Unexpected match completion for unfinished match")
@@ -432,6 +439,17 @@ def _capture(root):
                 if length % 2 == 0 or max(scores) != needed or min(scores) >= needed:
                     _fail("Invalid completed VALORANT series")
         by_id[row["match_id"]] = row
+    # Compare against the same aggregation used by the snapshot writer.
+    # Parsed observation and completion times keep equivalent offsets comparable.
+    for expected in aggregate_teams(matches):
+        team = seen_teams.pop((expected["sport"], expected["team_id"]), None)
+        if (team is None or team["team_name"] != expected["team_name"]
+                or any(type(team[field]) is not int or team[field] != expected[field]
+                       for field in ("matches", "wins", "draws", "losses", "score_for", "score_against"))
+                or _time(team["last_match_at"]) != expected["last_match_at"]):
+            _fail("Canonical matches disagree with team statistics")
+    if seen_teams:
+        _fail("Unexpected team statistics without completed matches")
     if not isinstance(predictions, list):
         _fail("Invalid prediction payload")
     predicted = set()

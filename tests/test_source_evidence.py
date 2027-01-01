@@ -641,8 +641,19 @@ def test_team_stats_respects_its_composite_primary_key(snapshot, tmp_path, chang
     elif change == "unknown_sport":
         rows[0]["sport"] = "other"
     else:
+        # Rename the same participant in both tables to preserve the join.
+        matches = snapshot / "gold/matches.parquet"
+        fixtures = pq.read_table(matches)
+        games = fixtures.to_pylist()
         for sport in ("football", "valorant"):
-            next(row for row in rows if row["sport"] == sport)["team_id"] = "shared-id"
+            team = next(row for row in rows if row["sport"] == sport)
+            for game in games:
+                for field in ("team_a_id", "team_b_id"):
+                    if game["sport"] == sport and game[field] == team["team_id"]:
+                        game[field] = "shared-id"
+            team["team_id"] = "shared-id"
+        pq.write_table(pa.Table.from_pylist(games, schema=fixtures.schema), matches)
+        revise(snapshot, "gold/matches.parquet", raw=matches.read_bytes())
     pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
     revise(snapshot, "gold/team_stats.parquet", raw=path.read_bytes())
     if change == "other_sport":
@@ -737,5 +748,33 @@ def test_match_evidence_checks_scores_and_series_before_export(snapshot, tmp_pat
     pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
     revise(snapshot, "gold/matches.parquet", raw=path.read_bytes())
     with pytest.raises(evidence.SourceEvidenceError, match="match score|series"):
+        export(snapshot, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("change", ["name", "missing", "extra", "record", "score", "last_match"])
+def test_team_evidence_must_be_explained_by_the_canonical_matches(snapshot, tmp_path, change):
+    path = snapshot / "gold/team_stats.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    team = rows[0]
+    if change == "name":
+        team["team_name"] = "Outdated name"
+    elif change == "missing":
+        rows.pop()
+    elif change == "extra":
+        rows.append(dict(team, team_id="unobserved"))
+    elif change == "record":
+        # A self-consistent win rate can still include an invented match.
+        team["wins"] += 1
+        team["matches"] += 1
+        team["win_rate"] = team["wins"] / team["matches"]
+    elif change == "score":
+        team["score_for"] += 1
+    else:
+        team["last_match_at"] = "2001-01-01T00:00:00Z"
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    revise(snapshot, "gold/team_stats.parquet", raw=path.read_bytes())
+    with pytest.raises(evidence.SourceEvidenceError, match="team statistics"):
         export(snapshot, tmp_path / "packet")
     assert not (tmp_path / "packet").exists()
