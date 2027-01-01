@@ -376,7 +376,8 @@ def _capture(root):
     _metadata(documents, schemas)
     for table, required_columns in {
         "matches": {"match_id", "sport", "team_a", "team_b", "team_a_id", "team_b_id",
-                    "competition", "status", "start_time", "observed_at", "completed_at"},
+                    "competition", "status", "start_time", "observed_at", "completed_at",
+                    "score_a", "score_b", "best_of"},
         "team_stats": {"sport", "team_id", "team_name", "matches", "wins", "draws", "losses", "win_rate"},
     }.items():
         schema_names = schemas[table].names
@@ -417,6 +418,19 @@ def _capture(root):
                 _fail("Invalid match completion time")
         elif completed is not None:
             _fail("Unexpected match completion for unfinished match")
+        scores = row["score_a"], row["score_b"]
+        if any(type(score) is not int or not 0 <= score <= 50 for score in scores if score is not None):
+            _fail("Invalid match score")
+        length = row["best_of"]
+        if type(length) is not int or not 1 <= length <= 9:
+            _fail("Invalid series length")
+        if row["status"] == "finished":
+            if None in scores:
+                _fail("Missing final match score")
+            if row["sport"] == "valorant":
+                needed = length // 2 + 1
+                if length % 2 == 0 or max(scores) != needed or min(scores) >= needed:
+                    _fail("Invalid completed VALORANT series")
         by_id[row["match_id"]] = row
     if not isinstance(predictions, list):
         _fail("Invalid prediction payload")

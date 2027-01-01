@@ -716,3 +716,26 @@ def test_match_evidence_respects_the_snapshot_clock(snapshot, tmp_path, case):
     with pytest.raises(evidence.SourceEvidenceError, match="match (observation|completion)"):
         export(snapshot, tmp_path / "packet")
     assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("change", ["missing", "negative", "too_high", "length", "even", "tie", "short"])
+def test_match_evidence_checks_scores_and_series_before_export(snapshot, tmp_path, change):
+    path = snapshot / "gold/matches.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    sport = "valorant" if change in ("even", "tie", "short") else "football"
+    match = next(row for row in rows if row["sport"] == sport and row["status"] == "finished")
+    match.update({
+        "missing": dict(score_a=None),
+        "negative": dict(score_b=-1),
+        "too_high": dict(score_a=51),
+        "length": dict(best_of=10),
+        "even": dict(best_of=4, score_a=3, score_b=1),
+        "tie": dict(best_of=3, score_a=2, score_b=2),
+        "short": dict(best_of=5, score_a=2, score_b=1),
+    }[change])
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    revise(snapshot, "gold/matches.parquet", raw=path.read_bytes())
+    with pytest.raises(evidence.SourceEvidenceError, match="match score|series"):
+        export(snapshot, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()
