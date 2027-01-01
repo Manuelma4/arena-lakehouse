@@ -693,3 +693,26 @@ def test_match_evidence_requires_distinct_participants_and_competition(snapshot,
     with pytest.raises(evidence.SourceEvidenceError, match="canonical match"):
         export(snapshot, tmp_path / "packet")
     assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("case", ["future", "missing", "kickoff", "early_observation", "unfinished"])
+def test_match_evidence_respects_the_snapshot_clock(snapshot, tmp_path, case):
+    path = snapshot / "gold/matches.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    match = next(row for row in rows if row["status"] == "finished")
+    if case == "future":
+        match["observed_at"] = (CLOCK + timedelta(seconds=1)).isoformat()
+    elif case == "missing":
+        match["completed_at"] = None
+    elif case == "kickoff":
+        match["completed_at"] = match["start_time"]
+    elif case == "early_observation":
+        match["observed_at"] = match["start_time"]
+    else:
+        match["status"] = "running"
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    revise(snapshot, "gold/matches.parquet", raw=path.read_bytes())
+    with pytest.raises(evidence.SourceEvidenceError, match="match (observation|completion)"):
+        export(snapshot, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()

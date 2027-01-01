@@ -313,7 +313,8 @@ def _capture(root):
             manifest["dataset_version"]):
         _fail("Unsupported source snapshot")
     _text(manifest["producer_version"], 80)
-    if _time(manifest["as_of"]) > _time(manifest["generated_at"]):
+    cutoff = _time(manifest["as_of"])
+    if cutoff > _time(manifest["generated_at"]):
         _fail("Source generated before its observation cutoff")
     providers = manifest["providers"]
     if not isinstance(providers, list) or not providers or any(type(p) is not str for p in providers):
@@ -375,7 +376,7 @@ def _capture(root):
     _metadata(documents, schemas)
     for table, required_columns in {
         "matches": {"match_id", "sport", "team_a", "team_b", "team_a_id", "team_b_id",
-                    "competition", "status", "start_time"},
+                    "competition", "status", "start_time", "observed_at", "completed_at"},
         "team_stats": {"sport", "team_id", "team_name", "matches", "wins", "draws", "losses", "win_rate"},
     }.items():
         schema_names = schemas[table].names
@@ -406,7 +407,16 @@ def _capture(root):
                 or row.get("sport") not in ("football", "valorant")
                 or row.get("status") not in ("scheduled", "running", "finished", "cancelled", "postponed")):
             _fail("Invalid canonical match")
-        _time(row["start_time"])
+        start = _time(row["start_time"])
+        observed = _time(row["observed_at"])
+        if observed > cutoff:
+            _fail("Invalid match observation after snapshot cutoff")
+        completed = row["completed_at"]
+        if row["status"] == "finished":
+            if completed is None or not start < _time(completed) <= observed:
+                _fail("Invalid match completion time")
+        elif completed is not None:
+            _fail("Unexpected match completion for unfinished match")
         by_id[row["match_id"]] = row
     if not isinstance(predictions, list):
         _fail("Invalid prediction payload")
@@ -431,7 +441,7 @@ def _capture(root):
                 or not math.isclose(sum(probabilities.values()), 1, abs_tol=1e-6)
                 or prediction.get("data_kind") != manifest["data_kind"]
                 or "as_of" not in prediction
-                or _time(prediction["as_of"]) != _time(manifest["as_of"])
+                or _time(prediction["as_of"]) != cutoff
                 or _time(prediction["as_of"]) >= _time(match["start_time"])):
             _fail("Invalid temporal prediction evidence")
     return manifest, raw
