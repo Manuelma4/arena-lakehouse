@@ -778,3 +778,19 @@ def test_team_evidence_must_be_explained_by_the_canonical_matches(snapshot, tmp_
     with pytest.raises(evidence.SourceEvidenceError, match="team statistics"):
         export(snapshot, tmp_path / "packet")
     assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("field, value", [
+    ("event_id", " "), ("event_id", None), ("event_id", "duplicate"),
+    ("provider", "football-data"), ("provider", None), ("revision", 0), ("revision", None),
+])
+def test_export_rejects_invalid_match_provenance(snapshot, tmp_path, field, value):
+    path = snapshot / "gold/matches.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    rows[0][field] = rows[1]["event_id"] if value == "duplicate" else value
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    revise(snapshot, "gold/matches.parquet", raw=path.read_bytes())
+    with pytest.raises(evidence.SourceEvidenceError, match="match provenance"):
+        export(snapshot, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()

@@ -377,7 +377,7 @@ def _capture(root):
                     )
     _metadata(documents, schemas)
     for table, required_columns in {
-        "matches": {"match_id", "sport", "team_a", "team_b", "team_a_id", "team_b_id",
+        "matches": {"match_id", "event_id", "provider", "revision", "sport", "team_a", "team_b", "team_a_id", "team_b_id",
                     "competition", "status", "start_time", "observed_at", "completed_at",
                     "score_a", "score_b", "best_of"},
         "team_stats": {"sport", "team_id", "team_name", "matches", "wins", "draws", "losses",
@@ -403,6 +403,7 @@ def _capture(root):
                 or not math.isclose(rate, team["wins"] / played, rel_tol=1e-9)):
             _fail("Invalid team outcomes or win rate")
     by_id = {}
+    event_ids = set()
     identity_fields = ("match_id", "team_a", "team_b", "team_a_id", "team_b_id", "competition")
     for row in matches:
         if (any(not valid_metadata_text(row.get(key)) for key in identity_fields)
@@ -411,6 +412,11 @@ def _capture(root):
                 or row.get("sport") not in ("football", "valorant")
                 or row.get("status") not in ("scheduled", "running", "finished", "cancelled", "postponed")):
             _fail("Invalid canonical match")
+        if (not valid_metadata_text(row["event_id"], maximum=180) or row["event_id"] in event_ids
+                or row["provider"] not in providers
+                or type(row["revision"]) is not int or not 1 <= row["revision"] <= 2**63 - 1):
+            _fail("Invalid canonical match provenance")
+        event_ids.add(row["event_id"])
         start = _time(row["start_time"])
         observed = _time(row["observed_at"])
         row["observed_at"] = observed
