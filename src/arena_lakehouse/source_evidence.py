@@ -374,7 +374,8 @@ def _capture(root):
                     )
     _metadata(documents, schemas)
     for table, required_columns in {
-        "matches": {"match_id", "sport", "team_a", "team_b", "status", "start_time"},
+        "matches": {"match_id", "sport", "team_a", "team_b", "team_a_id", "team_b_id",
+                    "competition", "status", "start_time"},
         "team_stats": {"sport", "team_id", "team_name", "matches", "wins", "draws", "losses", "win_rate"},
     }.items():
         schema_names = schemas[table].names
@@ -397,8 +398,10 @@ def _capture(root):
                 or not math.isclose(rate, team["wins"] / played, rel_tol=1e-9)):
             _fail("Invalid team outcomes or win rate")
     by_id = {}
+    identity_fields = ("match_id", "team_a", "team_b", "team_a_id", "team_b_id", "competition")
     for row in matches:
-        if (any(not valid_metadata_text(row.get(key)) for key in ("match_id", "team_a", "team_b"))
+        if (any(not valid_metadata_text(row.get(key)) for key in identity_fields)
+                or row["team_a_id"] == row["team_b_id"]
                 or row["match_id"] in by_id
                 or row.get("sport") not in ("football", "valorant")
                 or row.get("status") not in ("scheduled", "running", "finished", "cancelled", "postponed")):

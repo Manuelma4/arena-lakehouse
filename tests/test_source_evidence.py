@@ -677,3 +677,19 @@ def test_team_outcomes_must_explain_the_win_rate(snapshot, tmp_path, case):
     with pytest.raises(evidence.SourceEvidenceError, match="team outcomes"):
         export(snapshot, tmp_path / "packet")
     assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("field", ["team_a_id", "team_b_id", "same_team", "competition"])
+def test_match_evidence_requires_distinct_participants_and_competition(snapshot, tmp_path, field):
+    path = snapshot / "gold/matches.parquet"
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    if field == "same_team":
+        rows[0]["team_b_id"] = rows[0]["team_a_id"]
+    else:
+        rows[0][field] = " "
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    revise(snapshot, "gold/matches.parquet", raw=path.read_bytes())
+    with pytest.raises(evidence.SourceEvidenceError, match="canonical match"):
+        export(snapshot, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()
