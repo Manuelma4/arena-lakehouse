@@ -794,3 +794,27 @@ def test_export_rejects_invalid_match_provenance(snapshot, tmp_path, field, valu
     with pytest.raises(evidence.SourceEvidenceError, match="match provenance"):
         export(snapshot, tmp_path / "packet")
     assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("change", ["duplicate", "absent_id", "zero", "null", "reordered"])
+def test_history_primary_key_checked_before_export(snapshot, tmp_path, change):
+    name = "gold/match_history.parquet"
+    path = snapshot / name
+    table = pq.read_table(path)
+    rows = table.to_pylist()[::-1]
+    if change == "duplicate":
+        rows.append(dict(rows[0]))
+    elif change == "absent_id":
+        rows[0]["match_id"] = " "
+    elif change == "zero":
+        rows[0]["revision"] = 0
+    elif change == "null":
+        rows[0]["revision"] = None
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path, row_group_size=10)
+    revise(snapshot, name, raw=path.read_bytes())
+    if change == "reordered":
+        assert export(snapshot, tmp_path / "packet").is_dir()
+    else:
+        with pytest.raises(evidence.SourceEvidenceError, match="history key"):
+            export(snapshot, tmp_path / "packet")
+        assert not (tmp_path / "packet").exists()

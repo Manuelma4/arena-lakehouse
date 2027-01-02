@@ -305,6 +305,22 @@ def validate_document(content):
         _fail("Empty canonical document")
 
 
+def _validate_history_keys(parquet):
+    columns = ["match_id", "revision"]
+    names = parquet.schema_arrow.names
+    if any(names.count(field) != 1 for field in columns):
+        _fail("Catalog has invalid match history key columns")
+    seen = set()
+    for batch in parquet.iter_batches(columns=columns, use_threads=False):
+        for row in batch.to_pylist():
+            match_id, revision = row["match_id"], row["revision"]
+            if (not valid_metadata_text(match_id, maximum=120)
+                    or type(revision) is not int or not 1 <= revision <= 2**63 - 1
+                    or (match_id, revision) in seen):
+                _fail("Invalid or duplicate match history key")
+            seen.add((match_id, revision))
+
+
 def _capture(root):
     manifest_raw = _read(root / "manifest.json", 2 * MIB)
     manifest = _json(manifest_raw)
@@ -369,6 +385,8 @@ def _capture(root):
                 schemas[table] = parquet.schema_arrow
                 if table == "matches":
                     matches = parquet.read(use_threads=False).to_pylist()
+                elif table == "match_history":
+                    _validate_history_keys(parquet)
                 elif table == "team_stats":
                     team_stats = parquet.read(
                         columns=["sport", "team_id", "team_name", "matches", "wins", "draws", "losses",
