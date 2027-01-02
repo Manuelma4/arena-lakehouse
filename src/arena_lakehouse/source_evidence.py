@@ -311,6 +311,7 @@ def _validate_history_keys(parquet):
     if any(names.count(field) != 1 for field in columns):
         _fail("Catalog has invalid match history key columns")
     seen = set()
+    latest = {}
     for batch in parquet.iter_batches(columns=columns, use_threads=False):
         for row in batch.to_pylist():
             match_id, revision = row["match_id"], row["revision"]
@@ -319,6 +320,8 @@ def _validate_history_keys(parquet):
                     or (match_id, revision) in seen):
                 _fail("Invalid or duplicate match history key")
             seen.add((match_id, revision))
+            latest[match_id] = max(revision, latest.get(match_id, 0))
+    return latest
 
 
 def _capture(root):
@@ -360,6 +363,7 @@ def _capture(root):
     raw = {"source-manifest.json": manifest_raw}
     schemas = {}
     documents = {}
+    history_revisions = {}
     remaining = 512_000_000
     for name, checksum in files.items():
         limit = min(MIB, remaining) if name in METADATA else remaining
@@ -386,7 +390,7 @@ def _capture(root):
                 if table == "matches":
                     matches = parquet.read(use_threads=False).to_pylist()
                 elif table == "match_history":
-                    _validate_history_keys(parquet)
+                    history_revisions = _validate_history_keys(parquet)
                 elif table == "team_stats":
                     team_stats = parquet.read(
                         columns=["sport", "team_id", "team_name", "matches", "wins", "draws", "losses",
@@ -463,6 +467,10 @@ def _capture(root):
                 if length % 2 == 0 or max(scores) != needed or min(scores) >= needed:
                     _fail("Invalid completed VALORANT series")
         by_id[row["match_id"]] = row
+    # The optional history can appear before matches in the manifest.
+    for match_id, revision in history_revisions.items():
+        if match_id not in by_id or by_id[match_id]["revision"] != revision:
+            _fail("Latest match history key disagrees with the canonical match")
     # Compare against the same aggregation used by the snapshot writer.
     # Parsed observation and completion times keep equivalent offsets comparable.
     for expected in aggregate_teams(matches):

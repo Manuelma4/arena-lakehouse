@@ -808,7 +808,7 @@ def test_export_rejects_invalid_match_provenance(snapshot, tmp_path, field, valu
     assert not (tmp_path / "packet").exists()
 
 
-@pytest.mark.parametrize("change", ["duplicate", "absent_id", "zero", "null", "reordered"])
+@pytest.mark.parametrize("change", ["duplicate", "absent_id", "zero", "null", "orphan", "ahead", "behind", "reordered"])
 def test_history_primary_key_checked_before_export(snapshot, tmp_path, change):
     name = "gold/match_history.parquet"
     path = snapshot / name
@@ -822,6 +822,13 @@ def test_history_primary_key_checked_before_export(snapshot, tmp_path, change):
         rows[0]["revision"] = 0
     elif change == "null":
         rows[0]["revision"] = None
+    elif change == "orphan":
+        rows[0]["match_id"] = "missing-match"
+    elif change == "ahead":
+        rows[0]["revision"] = max(row["revision"] for row in rows) + 1
+    elif change == "behind":
+        match_id = next(row["match_id"] for row in rows if row["revision"] > 1)
+        rows.remove(max((row for row in rows if row["match_id"] == match_id), key=lambda row: row["revision"]))
     pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path, row_group_size=10)
     revise(snapshot, name, raw=path.read_bytes())
     if change == "reordered":
