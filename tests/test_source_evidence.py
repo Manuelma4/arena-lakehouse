@@ -874,3 +874,14 @@ def test_scaled_forecast_form_must_be_attainable(forecast_snapshot, tmp_path, ch
         with pytest.raises(evidence.SourceEvidenceError, match="prediction"):
             export(root, tmp_path / "packet")
         assert not (tmp_path / "packet").exists()
+
+
+@pytest.mark.parametrize("side, rating", [("a", None), ("b", True), ("a", "1500"), ("a", 1_000_000), ("b", -1_000_000)])
+def test_scaled_forecast_elo_must_fit_the_declared_history(forecast_snapshot, tmp_path, side, rating):
+    root = Path(shutil.copytree(forecast_snapshot, tmp_path / "snapshot"))
+    forecasts = json.loads((root / "predictions.json").read_bytes())
+    forecasts[0]["evidence"][f"elo_{side}"] = rating
+    revise(root, "predictions.json", forecasts)
+    with pytest.raises(evidence.SourceEvidenceError, match="prediction Elo"):
+        export(root, tmp_path / "packet")
+    assert not (tmp_path / "packet").exists()

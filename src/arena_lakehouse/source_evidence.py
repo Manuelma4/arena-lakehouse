@@ -527,6 +527,11 @@ def _capture(root):
                 if (type(count) is not int or count < 3
                         or type(form) not in (int, float) or not 0 <= form <= 1):
                     _fail("Invalid scaled prediction history")
+                # Each update moves the initial 1500 rating by at most
+                # 24 points. Use all previous matches, unlike recent form.
+                rating = features.get(f"elo_{side}")
+                if type(rating) not in (int, float) or abs(rating - 1500) > 24 * count:
+                    _fail("Invalid scaled prediction Elo rating")
                 # The model averages up to five results. Only football
                 # allows a draw, which contributes half a point.
                 units = min(count, 5) * (2 if match["sport"] == "football" else 1)

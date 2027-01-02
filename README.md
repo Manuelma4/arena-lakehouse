@@ -171,6 +171,25 @@ Separate reports cover [actual provider access](docs/evidence/authenticated-prov
 fixtures, intercepted responses and authenticated measurements are identified
 within those reports.
 
+## Checking forecast inputs before export
+
+A team with eight previous matches has two different history windows in
+[the baseline model](src/arena_lakehouse/prediction.py). Recent form averages
+the last five results. A value of 0.125 would fit one win and seven losses
+over eight matches, but cannot come from the last five in either sport.
+Elo starts at 1500 and moves by at most 24 points per result. All eight
+matches count, so a rating above 1692 would also be impossible.
+
+The [source evidence exporter](src/arena_lakehouse/source_evidence.py) checks
+these bounds for `scaled_logistic_v1` before publishing a metadata packet.
+Passing the checks does not establish which results the model used or how
+accurate the predictions are. Run the synthetic export tests from the
+repository root in the development environment.
+
+```bash
+python -m pytest -q tests/test_source_evidence.py -k scaled_forecast
+```
+
 ## Development status
 
 The [roadmap](ROADMAP.md) maps the implementation to ingestion,
