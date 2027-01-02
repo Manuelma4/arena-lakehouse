@@ -389,6 +389,7 @@ def test_match_team_names_are_required_independently_of_forecasts(snapshot, tmp_
 @pytest.mark.parametrize("change", [
     "valid", "boolean_probability", "wrong_kind", "wrong_cutoff", "unknown_match",
     "duplicate_match", "unhashable_match", "missing_cutoff", "fixture", "team_a", "team_b", "kickoff",
+    "evidence", "no_results", "bad_evidence", "wrong_feature_cutoff", "future_result",
 ])
 def test_prediction_contract_verified_even_when_not_exported(snapshot, tmp_path, change):
     manifest = json.loads((snapshot / "manifest.json").read_bytes())
@@ -398,7 +399,18 @@ def test_prediction_contract_verified_even_when_not_exported(snapshot, tmp_path,
     probabilities = {"a": 0.5, "b": 0.5} if match["sport"] == "valorant" else {"a": 0.4, "draw": 0.2, "b": 0.4}
     prediction = dict(match_id=match["match_id"], sport=match["sport"], probabilities=probabilities,
                       data_kind=manifest["data_kind"], as_of=manifest["as_of"])
-    if change == "fixture":
+    if change in ("evidence", "no_results", "bad_evidence", "wrong_feature_cutoff", "future_result"):
+        cutoff = evidence._time(manifest["as_of"]).astimezone(timezone(timedelta(hours=2))).isoformat()
+        prediction["evidence"] = {"feature_cutoff": cutoff, "latest_result_used": manifest["as_of"]}
+        if change == "no_results":
+            prediction["evidence"]["latest_result_used"] = None
+        elif change == "bad_evidence":
+            prediction["evidence"] = []
+        elif change == "wrong_feature_cutoff":
+            prediction["evidence"]["feature_cutoff"] = match["start_time"]
+        elif change == "future_result":
+            prediction["evidence"]["latest_result_used"] = match["start_time"]
+    elif change == "fixture":
         prediction.update({key: match[key] for key in ("team_a", "team_b", "start_time")})
     elif change in ("team_a", "team_b"):
         prediction[change] = "Unrelated team"
@@ -418,7 +430,7 @@ def test_prediction_contract_verified_even_when_not_exported(snapshot, tmp_path,
         del prediction["as_of"]
     rows = [prediction, prediction] if change == "duplicate_match" else [prediction]
     revise(snapshot, "predictions.json", rows)
-    if change in ("valid", "fixture"):
+    if change in ("valid", "fixture", "evidence", "no_results"):
         packet = export(snapshot, tmp_path / "packet")
         assert "predictions.json" not in contents(packet)
     else:

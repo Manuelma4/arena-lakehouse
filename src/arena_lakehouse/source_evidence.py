@@ -500,6 +500,15 @@ def _capture(root):
                 or _time(prediction["as_of"]) != cutoff
                 or _time(prediction["as_of"]) >= _time(match["start_time"])):
             _fail("Invalid temporal prediction evidence")
+        # Minimal forecasts omit feature evidence. When present it must
+        # describe only results available at the same prediction cutoff.
+        if "evidence" in prediction:
+            features = prediction["evidence"]
+            if (not isinstance(features, dict) or "feature_cutoff" not in features
+                    or _time(features["feature_cutoff"]) != cutoff
+                    or (features.get("latest_result_used") is not None
+                        and _time(features["latest_result_used"]) > cutoff)):
+                _fail("Invalid prediction feature evidence")
     return manifest, raw
 
 
