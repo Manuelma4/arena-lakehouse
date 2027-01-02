@@ -517,6 +517,21 @@ def _capture(root):
                     or (features.get("latest_result_used") is not None
                         and _time(features["latest_result_used"]) > cutoff)):
                 _fail("Invalid prediction feature evidence")
+        if prediction.get("model") == "scaled_logistic_v1":
+            features = prediction.get("evidence")
+            if not features or features.get("latest_result_used") is None:
+                _fail("Missing result history for scaled prediction")
+            for side in ("a", "b"):
+                count = features.get(f"historical_matches_{side}")
+                form = features.get(f"recent_form_{side}")
+                if (type(count) is not int or count < 3
+                        or type(form) not in (int, float) or not 0 <= form <= 1):
+                    _fail("Invalid scaled prediction history")
+                # The model averages up to five results. Only football
+                # allows a draw, which contributes half a point.
+                units = min(count, 5) * (2 if match["sport"] == "football" else 1)
+                if not math.isclose(form * units, round(form * units), rel_tol=0, abs_tol=1e-12):
+                    _fail("Unattainable recent form for scaled prediction")
     return manifest, raw
 
 

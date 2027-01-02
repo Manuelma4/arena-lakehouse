@@ -837,3 +837,40 @@ def test_history_primary_key_checked_before_export(snapshot, tmp_path, change):
         with pytest.raises(evidence.SourceEvidenceError, match="history key"):
             export(snapshot, tmp_path / "packet")
         assert not (tmp_path / "packet").exists()
+
+
+@pytest.fixture(scope="module")
+def forecast_snapshot(tmp_path_factory):
+    root = tmp_path_factory.mktemp("forecast-evidence")
+    pipeline = Pipeline(root / "pipeline")
+    pipeline.ingest(generate(160, faults=False))
+    return export_snapshot(pipeline, root / "snapshots", generated_at=CLOCK)
+
+
+@pytest.mark.parametrize("change", ["valid", "missing", "short", "boolean", "fraction", "off_grid", "missing_result"])
+def test_scaled_forecast_form_must_be_attainable(forecast_snapshot, tmp_path, change):
+    root = Path(shutil.copytree(forecast_snapshot, tmp_path / "snapshot"))
+    forecasts = json.loads((root / "predictions.json").read_bytes())
+    assert {row["sport"] for row in forecasts} == {"football", "valorant"}
+    prediction = forecasts[0]
+    features = prediction["evidence"]
+    if change == "missing":
+        del prediction["evidence"]
+    elif change == "short":
+        features["historical_matches_a"] = 2
+    elif change == "boolean":
+        features["recent_form_a"] = True
+    elif change == "fraction":
+        features["historical_matches_b"] = 3.5
+    elif change == "off_grid":
+        # Eight matches are known, but form only uses the last five.
+        features.update(historical_matches_b=8, recent_form_b=0.125)
+    elif change == "missing_result":
+        features["latest_result_used"] = None
+    revise(root, "predictions.json", forecasts)
+    if change == "valid":
+        assert export(root, tmp_path / "packet").is_dir()
+    else:
+        with pytest.raises(evidence.SourceEvidenceError, match="prediction"):
+            export(root, tmp_path / "packet")
+        assert not (tmp_path / "packet").exists()
